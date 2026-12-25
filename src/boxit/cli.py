@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from .config import load_config
+from .packager import DATA_MODES, PackStats, pack_project
+
+
+def _non_negative_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be greater than or equal to 0")
+    return number
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="boxit",
+        description="Pack the current project or a selected folder into AI-readable XML text.",
+    )
+    parser.add_argument(
+        "command",
+        nargs="?",
+        choices=["pack"],
+        help="optional pack subcommand",
+    )
+    parser.add_argument(
+        "quelle",
+        type=Path,
+        nargs="?",
+        help="source project folder (default: current folder)",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        help="output .txt file (default: project config or boxit.txt)",
+    )
+    parser.add_argument(
+        "--data-mode",
+        choices=sorted(DATA_MODES),
+        default=None,
+        help="JSON/CSV handling (default: project config)",
+    )
+    parser.add_argument(
+        "--sample-size",
+        type=_non_negative_int,
+        default=None,
+        help="maximum JSON/CSV sample items (default: project config)",
+    )
+    parser.add_argument(
+        "--no-gitignore",
+        action="store_true",
+        help="ignore the project .gitignore (hard excludes still apply)",
+    )
+    return parser
+
+
+def _run_pack(
+    source: Path | None = None,
+    output: Path | None = None,
+    data_mode: str | None = None,
+    sample_size: int | None = None,
+    use_gitignore: bool = True,
+) -> int:
+    try:
+        source_path = (source or Path.cwd()).expanduser()
+        if source_path.is_symlink() or not source_path.is_dir():
+            raise ValueError(f"source is not a directory: {source_path}")
+        source_path = source_path.resolve()
+        config = load_config(source_path)
+        output_path = (
+            source_path / config.output if output is None else output.expanduser()
+        )
+        stats = PackStats()
+        warnings = pack_project(
+            source_path,
+            output_path,
+            data_mode=config.data_mode if data_mode is None else data_mode,
+            sample_size=config.sample_size if sample_size is None else sample_size,
+            overwrite=config.overwrite,
+            use_gitignore=use_gitignore,
+            exclude=config.exclude,
+            stats=stats,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"boxit: error: {exc}", file=sys.stderr)
+        return 1
+    for warning in warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    print(f"Created {output_path}")
+    print(
+        f"Tokens: ~{stats.est_tokens} processed / "
+        f"~{stats.est_tokens_original} original"
+    )
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    arguments = list(argv) if argv is not None else sys.argv[1:]
+    args = _build_parser().parse_args(arguments)
+    return _run_pack(
+        args.quelle,
+        args.output,
+        args.data_mode,
+        args.sample_size,
+        use_gitignore=not args.no_gitignore,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

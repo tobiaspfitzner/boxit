@@ -1,0 +1,809 @@
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import mimetypes
+import os
+import re
+import sys
+import tempfile
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+import pathspec
+from pypdf import PdfReader
+
+from .formats import docx_content, parquet_content, xlsx_content
+from .tables import table_action, table_payload, table_reason
+
+DATA_MODES = frozenset({"full", "schema", "schema+sample"})
+DEFAULT_SAMPLE_SIZE = 100
+DEFAULT_OVERWRITE = "previous"
+OVERWRITE_MODES = frozenset({"previous", "error"})
+ARRAY_SCHEMA_ITEM_LIMIT = 100
+_SKIP_DIR_NAMES = {
+    ".git",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    "node_modules",
+    "dist",
+    "build",
+    ".bundle",
+}
+_SKIP_FILE_NAMES = {
+    ".DS_Store",
+    "uv.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "Cargo.lock",
+    "bundle.txt",
+}
+_SKIP_NAMES = _SKIP_DIR_NAMES | _SKIP_FILE_NAMES
+
+_SECRET_NAMES = {
+    ".env",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    "credentials.json",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+    "id_rsa",
+    "secrets.json",
+}
+_SECRET_SUFFIXES = {".key", ".p12", ".pem", ".pfx"}
+_TEXT_SUFFIXES = {
+    ".bash",
+    ".c",
+    ".cpp",
+    ".cs",
+    ".css",
+    ".dockerfile",
+    ".go",
+    ".h",
+    ".hpp",
+    ".java",
+    ".js",
+    ".jsx",
+    ".jl",
+    ".kt",
+    ".lua",
+    ".md",
+    ".php",
+    ".py",
+    ".r",
+    ".rb",
+    ".rs",
+    ".rst",
+    ".scala",
+    ".sh",
+    ".sql",
+    ".swift",
+    ".tf",
+    ".toml",
+    ".ts",
+    ".tsx",
+    ".txt",
+    ".xml",
+    ".yaml",
+    ".yml",
+    ".zsh",
+}
+_TEXT_MIME_TYPES = {
+    "application/javascript",
+    "application/json",
+    "application/sql",
+    "application/toml",
+    "application/x-httpd-php",
+    "application/x-python",
+    "application/x-sh",
+    "application/x-yaml",
+    "application/xml",
+}
+_BINARY_SUFFIXES = {
+    ".7z",
+    ".avi",
+    ".bin",
+    ".bmp",
+    ".dll",
+    ".docx",
+    ".dylib",
+    ".exe",
+    ".gif",
+    ".gz",
+    ".jpeg",
+    ".jpg",
+    ".mp3",
+    ".mp4",
+    ".otf",
+    ".png",
+    ".parquet",
+    ".so",
+    ".tar",
+    ".ttf",
+    ".wav",
+    ".webp",
+    ".woff",
+    ".woff2",
+    ".xlsx",
+    ".zip",
+}
+_NOTEBOOK_DROP_KEYS = {"attachments", "execution_count", "outputs"}
+_XML_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+@dataclass
+class FileResult:
+    path: str
+    media_type: str
+    size: int | None = None
+    sha256: str | None = None
+    action: str = "included"
+    content: str | None = None
+    reason: str | None = None
+    est_tokens: int = 0
+    est_tokens_original: int | None = None
+
+
+@dataclass
+class PackStats:
+    est_tokens: int = 0
+    est_tokens_original: int = 0
+
+
+def pack_project(
+    source: str | Path,
+    output: str | Path,
+    *,
+    data_mode: str = "schema+sample",
+    sample_size: int = DEFAULT_SAMPLE_SIZE,
+    overwrite: str = DEFAULT_OVERWRITE,
+    use_gitignore: bool = True,
+    exclude: Iterable[str] = (),
+    stats: PackStats | None = None,
+) -> list[str]:
+    """Pack *source* into *output* and return human-readable warnings."""
+    if data_mode not in DATA_MODES:
+        raise ValueError(f"unknown data mode: {data_mode}")
+    if sample_size < 0:
+        raise ValueError("sample_size must be greater than or equal to 0")
+    if overwrite not in OVERWRITE_MODES:
+        raise ValueError(f"unknown overwrite mode: {overwrite}")
+    if isinstance(exclude, (str, bytes)):
+        raise ValueError("exclude must be an iterable of patterns")
+    exclude_patterns = tuple(exclude)
+
+    source_path = Path(source).expanduser()
+    output_path = Path(output).expanduser()
+    if source_path.is_symlink() or not source_path.is_dir():
+        raise ValueError(f"source is not a directory: {source_path}")
+    source_path = source_path.resolve()
+    if output_path.is_symlink():
+        raise ValueError("output must not be a symlink")
+    output_path = output_path.resolve()
+    _ensure_output_allowed(output_path, source_path)
+    if output_path.exists() and output_path.is_dir():
+        raise ValueError(f"output is a directory: {output_path}")
+    if output_path.exists() and not output_path.is_file():
+        raise ValueError(f"output is not a regular file: {output_path}")
+    if output_path.exists() and not _can_replace_output(output_path, overwrite):
+        raise ValueError("output exists and is not a replaceable previous boxit export")
+
+    # shortcut: XML tree and full JSON parsing use memory proportional to input, stream them for very large projects.
+    results, warnings = _collect_files(
+        source_path, output_path, data_mode, sample_size, use_gitignore, exclude_patterns
+    )
+    results.sort(key=lambda result: result.path)
+    _write_xml(_build_xml(results), output_path)
+    if stats is not None:
+        stats.est_tokens = sum(result.est_tokens for result in results)
+        stats.est_tokens_original = sum(
+            result.est_tokens_original or 0 for result in results
+        )
+    return warnings
+
+
+def _collect_files(
+    source: Path,
+    output: Path,
+    data_mode: str,
+    sample_size: int,
+    use_gitignore: bool,
+    exclude: tuple[str, ...],
+) -> tuple[list[FileResult], list[str]]:
+    results: list[FileResult] = []
+    warnings: list[str] = []
+    exclude_spec, has_negations = _exclude_spec(source, use_gitignore, exclude)
+    for directory, dirnames, filenames in os.walk(
+        source, topdown=True, followlinks=False, onerror=_raise_os_error
+    ):
+        current = Path(directory)
+        kept_dirs = []
+        for name in sorted(dirnames):
+            path = current / name
+            relative = path.relative_to(source).as_posix()
+            if path.is_symlink():
+                relative = path.relative_to(source).as_posix()
+                warnings.append(f"{relative}/: skipped symlink directory")
+                results.append(
+                    FileResult(
+                        f"{relative}/",
+                        "application/octet-stream",
+                        action="skipped",
+                        reason="symlink directory not followed",
+                    )
+                )
+            elif name in _SKIP_NAMES:
+                relative = path.relative_to(source).as_posix()
+                warnings.append(f"{relative}/: skipped generated/VCS directory")
+                results.append(
+                    FileResult(
+                        f"{relative}/",
+                        "application/octet-stream",
+                        action="skipped",
+                        reason="directory excluded",
+                    )
+                )
+            elif (
+                exclude_spec is not None
+                and not has_negations
+                and exclude_spec.match_file(f"{relative}/")
+            ):
+                warnings.append(f"{relative}/: skipped by exclude rules")
+                results.append(
+                    FileResult(
+                        f"{relative}/",
+                        "application/octet-stream",
+                        action="skipped",
+                        reason="exclude rule",
+                    )
+                )
+            else:
+                kept_dirs.append(name)
+        dirnames[:] = kept_dirs
+
+        for name in sorted(filenames):
+            path = current / name
+            relative = path.relative_to(source).as_posix()
+            if path.is_symlink():
+                warnings.append(f"{relative}: skipped symlink")
+                results.append(
+                    FileResult(
+                        relative,
+                        "application/octet-stream",
+                        action="skipped",
+                        reason="symlink not followed",
+                    )
+                )
+                continue
+            if name in _SKIP_NAMES:
+                warnings.append(f"{relative}: skipped generated file")
+                results.append(
+                    FileResult(
+                        relative,
+                        _media_type(path),
+                        action="skipped",
+                        reason="generated file excluded",
+                    )
+                )
+                continue
+            if path.resolve() == output:
+                continue
+            if not path.is_file():
+                continue
+            if (
+                exclude_spec is not None
+                and exclude_spec.match_file(relative)
+                and not _is_secret(path)
+            ):
+                warnings.append(f"{relative}: skipped by exclude rules")
+                results.append(
+                    FileResult(
+                        relative,
+                        _media_type(path),
+                        action="skipped",
+                        reason="exclude rule",
+                    )
+                )
+                continue
+            results.append(
+                _process_file(path, relative, data_mode, sample_size, warnings)
+            )
+    return results, warnings
+
+
+def _raise_os_error(error: OSError) -> None:
+    raise error
+
+
+def _exclude_spec(
+    source: Path, use_gitignore: bool, exclude: tuple[str, ...]
+) -> tuple[pathspec.PathSpec | None, bool]:
+    lines: list[str] = []
+    if use_gitignore:
+        gitignore = source / ".gitignore"
+        if gitignore.is_symlink():
+            raise ValueError(".gitignore must not be a symlink")
+        if gitignore.exists():
+            if not gitignore.is_file():
+                raise ValueError(".gitignore is not a file")
+            lines.extend(_read_text(gitignore, "utf-8-sig").splitlines())
+    lines.extend(exclude)
+    if not lines:
+        return None, False
+    has_negations = any(
+        line.strip().startswith("!")
+        for line in lines
+        if line.strip() and not line.strip().startswith("#")
+    )
+    return pathspec.PathSpec.from_lines("gitignore", lines), has_negations
+
+
+def _process_file(
+    path: Path,
+    relative: str,
+    data_mode: str,
+    sample_size: int,
+    warnings: list[str],
+) -> FileResult:
+    media_type = _media_type(path)
+    if _is_secret(path):
+        warnings.append(f"{relative}: excluded secret-like file")
+        return FileResult(
+            relative,
+            media_type,
+            action="excluded",
+            reason="secret-like filename",
+        )
+
+    try:
+        size, sha256 = _metadata(path)
+    except OSError as exc:
+        message = f"{relative}: cannot read metadata ({exc})"
+        warnings.append(message)
+        return FileResult(relative, media_type, action="error", reason=message)
+
+    try:
+        suffix = path.suffix.lower()
+        original_chars: int | None = None
+        if suffix == ".pdf":
+            action, content, reason = "included", _pdf_text(path), None
+        elif suffix == ".ipynb":
+            content, original_chars = _notebook_text(path)
+            action, reason = "included", None
+        elif suffix == ".json":
+            action, content, reason, original_chars = _json_content(
+                path, relative, data_mode, sample_size, warnings
+            )
+        elif suffix == ".csv":
+            action, content, reason, original_chars = _csv_content(
+                path, data_mode, sample_size
+            )
+        elif suffix == ".xlsx":
+            action, content, reason, original_chars = xlsx_content(
+                path, data_mode, sample_size
+            )
+        elif suffix == ".parquet":
+            action, content, reason, original_chars = parquet_content(
+                path, data_mode, sample_size
+            )
+        elif suffix == ".docx":
+            action, content, reason, original_chars = docx_content(path)
+        elif _is_text(path, media_type):
+            content = _read_text(path)
+            original_chars = len(content)
+            action, reason = "included", None
+        else:
+            return FileResult(
+                relative,
+                media_type,
+                size,
+                sha256,
+                action="metadata",
+                reason="binary content omitted",
+                est_tokens=0,
+                est_tokens_original=_tokens(size),
+            )
+    except (OSError, UnicodeError, ValueError, csv.Error) as exc:
+        message = f"{relative}: {exc}"
+        warnings.append(message)
+        return FileResult(
+            relative,
+            media_type,
+            size,
+            sha256,
+            action="error",
+            reason=message,
+            est_tokens=0,
+            est_tokens_original=_tokens(size),
+        )
+
+    return FileResult(
+        relative,
+        media_type,
+        size,
+        sha256,
+        action=action,
+        content=content,
+        reason=reason,
+        est_tokens=_tokens(len(content)) if content is not None else 0,
+        est_tokens_original=(
+            _tokens(original_chars)
+            if original_chars is not None
+            else _tokens(size)
+        ),
+    )
+
+
+def _media_type(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".ipynb":
+        return "application/x-ipynb+json"
+    if suffix == ".json":
+        return "application/json"
+    if suffix == ".csv":
+        return "text/csv"
+    if suffix == ".pdf":
+        return "application/pdf"
+    if suffix == ".xlsx":
+        return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    if suffix == ".docx":
+        return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    if suffix == ".parquet":
+        return "application/vnd.apache.parquet"
+    guessed, _ = mimetypes.guess_type(path.name)
+    if guessed:
+        return guessed
+    if suffix in _TEXT_SUFFIXES:
+        return "text/plain"
+    return "application/octet-stream"
+
+
+def _is_secret(path: Path) -> bool:
+    # shortcut: filename-based secret detection, add content rules for unknown secrets.
+    name = path.name.lower()
+    return (
+        name in _SECRET_NAMES
+        or name.startswith(".env.")
+        or path.suffix.lower() in _SECRET_SUFFIXES
+    )
+
+
+def _read_text(path: Path, encoding: str = "utf-8") -> str:
+    with path.open("r", encoding=encoding, newline="") as handle:
+        return handle.read()
+
+
+def _tokens(chars: int) -> int:
+    return (chars + 3) // 4
+
+
+def _ensure_output_allowed(output_path: Path, source_path: Path) -> None:
+    if output_path.name == "bundle.txt":
+        raise ValueError("legacy bundle.txt must not be used as output")
+    try:
+        relative = output_path.relative_to(source_path)
+    except ValueError:
+        relative = None
+    if relative is not None and any(part in _SKIP_NAMES for part in relative.parts):
+        raise ValueError("output must not be in a hard-excluded path")
+    if output_path == source_path / ".boxit" / "config.toml":
+        raise ValueError("output must not overwrite the project config")
+
+
+def _can_replace_output(path: Path, overwrite: str) -> bool:
+    return overwrite == "previous" and _is_previous_boxit(path)
+
+
+def _is_previous_boxit(path: Path) -> bool:
+    if _is_secret(path):
+        return False
+    parser = ET.XMLPullParser(events=("start", "end"))
+    depth = 0
+    root_seen = False
+    manifest_seen = False
+    files_seen = False
+
+    def consume(events) -> bool:
+        nonlocal depth, root_seen, manifest_seen, files_seen
+        for event, element in events:
+            if event == "start":
+                depth += 1
+                if depth == 1:
+                    if element.tag != "boxit" or element.attrib.get("version") != "2":
+                        return False
+                    root_seen = True
+                elif depth == 2:
+                    if element.tag == "manifest":
+                        manifest_seen = True
+                    elif element.tag == "files":
+                        files_seen = True
+            else:
+                depth -= 1
+                if depth < 0:
+                    return False
+        return True
+
+    try:
+        with path.open("rb") as handle:
+            while chunk := handle.read(65536):
+                parser.feed(chunk)
+                if not consume(parser.read_events()):
+                    return False
+        parser.close()
+        if not consume(parser.read_events()):
+            return False
+    except (OSError, ET.ParseError, ValueError, LookupError):
+        return False
+    return root_seen and manifest_seen and files_seen and depth == 0
+
+
+def _metadata(path: Path) -> tuple[int, str]:
+    size = path.stat().st_size
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            digest.update(chunk)
+    return size, digest.hexdigest()
+
+
+def _is_text(path: Path, media_type: str) -> bool:
+    suffix = path.suffix.lower()
+    if (
+        suffix in _TEXT_SUFFIXES
+        or media_type.startswith("text/")
+        or media_type in _TEXT_MIME_TYPES
+    ):
+        return True
+    if suffix in _BINARY_SUFFIXES or media_type.startswith(
+        ("image/", "audio/", "video/", "font/")
+    ):
+        return False
+    try:
+        with path.open("rb") as handle:
+            chunk = handle.read(8192)
+        if b"\0" in chunk:
+            return False
+        chunk.decode("utf-8")
+        return True
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def _json_content(
+    path: Path,
+    relative: str,
+    data_mode: str,
+    sample_size: int,
+    warnings: list[str],
+) -> tuple[str, str, str | None, int]:
+    if data_mode == "full":
+        text = _read_text(path)
+        return "included", text, None, len(text)
+    text = _read_text(path, "utf-8-sig")
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        warnings.append(f"{relative}: invalid JSON; included as text")
+        return "included", text, "invalid JSON; included as text", len(text)
+
+    schema = _infer_json_schema(data)
+    if data_mode == "schema":
+        payload = {"schema": schema}
+        action = "schema"
+        reason = "JSON schema"
+    else:
+        sample, sampled_count, total_count = _sample_json(data, sample_size)
+        payload = {
+            "schema": schema,
+            "sample": sample,
+            "sampled_items": sampled_count,
+            "total_items": total_count,
+        }
+        action = "sampled"
+        reason = f"JSON schema+sample (sample_size={sample_size})"
+    return action, json.dumps(payload, ensure_ascii=False, indent=2), reason, len(text)
+
+
+def _infer_json_schema(value: object) -> dict[str, object]:
+    if isinstance(value, dict):
+        return {
+            "type": "object",
+            "properties": {
+                key: _infer_json_schema(item) for key, item in value.items()
+            },
+        }
+    if isinstance(value, list):
+        inspected = value[:ARRAY_SCHEMA_ITEM_LIMIT]
+        schema: dict[str, object] = {
+            "type": "array",
+            "length": len(value),
+            "item_types": sorted({_json_type(item) for item in inspected}),
+        }
+        if inspected:
+            schema["items"] = _array_item_schema(inspected)
+        if len(value) > len(inspected):
+            schema["schema_truncated"] = True
+            schema["items_inspected"] = len(inspected)
+        return schema
+    return {"type": _json_type(value)}
+
+
+def _array_item_schema(values: list[object]) -> dict[str, object]:
+    values = values[:ARRAY_SCHEMA_ITEM_LIMIT]
+    unique: list[dict[str, object]] = []
+    seen: set[str] = set()
+    for value in values:
+        schema = _infer_json_schema(value)
+        marker = json.dumps(schema, sort_keys=True, ensure_ascii=True)
+        if marker not in seen:
+            seen.add(marker)
+            unique.append(schema)
+    if len(unique) == 1:
+        return unique[0]
+    return {"one_of": unique}
+
+
+def _json_type(value: object) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return "unknown"
+
+
+def _sample_json(value: object, sample_size: int) -> tuple[object, int, int]:
+    if isinstance(value, list):
+        sample = value[:sample_size]
+        return sample, len(sample), len(value)
+    if isinstance(value, dict):
+        keys = list(value)[:sample_size]
+        return {key: value[key] for key in keys}, len(keys), len(value)
+    if sample_size:
+        return value, 1, 1
+    return None, 0, 1
+
+
+def _csv_content(
+    path: Path, data_mode: str, sample_size: int
+) -> tuple[str, str, str | None, int]:
+    if data_mode == "full":
+        text = _read_text(path)
+        return "included", text, None, len(text)
+
+    csv.field_size_limit(sys.maxsize)
+    original_chars = 0
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+
+        def lines():
+            nonlocal original_chars
+            for line in handle:
+                original_chars += len(line)
+                yield line
+
+        reader = csv.reader(lines())
+        header = [
+            name or f"column_{index + 1}"
+            for index, name in enumerate(next(reader, []))
+        ]
+        payload = table_payload(header, reader, data_mode, sample_size)
+    return (
+        table_action(data_mode),
+        json.dumps(payload, ensure_ascii=False),
+        table_reason("CSV", data_mode, sample_size),
+        original_chars,
+    )
+
+
+def _notebook_text(path: Path) -> tuple[str, int]:
+    text = _read_text(path, "utf-8-sig")
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("notebook root must be a JSON object")
+    cells = data.get("cells")
+    if isinstance(cells, list):
+        for cell in cells:
+            if isinstance(cell, dict):
+                for key in _NOTEBOOK_DROP_KEYS:
+                    cell.pop(key, None)
+    return json.dumps(data, ensure_ascii=False, indent=2), len(text)
+
+
+def _pdf_text(path: Path) -> str:
+    try:
+        reader = PdfReader(str(path))
+        text = "\n\n".join(page.extract_text() or "" for page in reader.pages)
+    except Exception as exc:
+        raise ValueError(
+            f"PDF text extraction failed ({type(exc).__name__})"
+        ) from exc
+    if not text.strip():
+        raise ValueError("PDF contains no extractable text")
+    return text
+
+
+def _xml_safe(value: str) -> str:
+    return _XML_INVALID.sub("\ufffd", value)
+
+
+def _build_xml(results: list[FileResult]) -> ET.Element:
+    root = ET.Element("boxit", {"version": "2"})
+    manifest = ET.SubElement(root, "manifest")
+    files = ET.SubElement(root, "files")
+    for result in results:
+        attributes = {
+            "path": _xml_safe(result.path),
+            "action": result.action,
+        }
+        for key, value in (
+            ("media_type", result.media_type),
+            ("size", result.size),
+            ("sha256", result.sha256),
+            ("reason", result.reason),
+            ("est_tokens", result.est_tokens),
+            ("est_tokens_original", result.est_tokens_original),
+        ):
+            if value is not None:
+                attributes[key] = _xml_safe(str(value))
+        ET.SubElement(manifest, "entry", attributes)
+
+        file_element = ET.SubElement(
+            files,
+            "file",
+            {"path": attributes["path"], "action": result.action},
+        )
+        if result.content is not None:
+            content = ET.SubElement(file_element, "content")
+            content.text = _xml_safe(result.content)
+        elif result.action == "metadata":
+            metadata_attributes = {
+                key: attributes[key]
+                for key in ("media_type", "size", "sha256")
+                if key in attributes
+            }
+            ET.SubElement(file_element, "metadata", metadata_attributes)
+        else:
+            placeholder = ET.SubElement(file_element, "placeholder")
+            placeholder.text = _xml_safe(result.reason or result.action)
+    if len(manifest):
+        manifest.text = "\n  "
+        for index, entry in enumerate(manifest):
+            entry.tail = "\n" if index == len(manifest) - 1 else "\n  "
+    return root
+
+
+def _write_xml(root: ET.Element, output: Path) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=output.parent,
+            prefix=f".{output.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            payload = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+            handle.write(payload.replace(b"\r", b"&#13;"))
+        os.replace(temporary, output)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)

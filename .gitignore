@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# boxit project
+*.py[cod]
+.DS_Store
+boxit.txt
+bundle.txt

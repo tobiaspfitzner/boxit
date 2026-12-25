@@ -1,0 +1,104 @@
+# SPEC.md
+
+Status: Release 0.2 implementiert, getestet und global als `boxit 0.2.0` installiert; Git-Repository mit Remote `origin` auf GitHub, Branch `main`.
+
+## 1. Ziel und Nicht-Ziele
+
+`boxit` packt einen lokalen Projektordner in eine universelle UTF-8-`.txt`-Datei mit wohlgeformtem XML, Manifest und lesbaren Dateiinhalten. Die Ausgabe ist für Gemini, Claude, ChatGPT, Mistral und Pi als Text lesbar.
+
+Nicht Teil des MVP: Uploads, API-Aufrufe, Base64-Binärpayloads und lokale LLM-Zusammenfassung.
+
+## 2. CLI und Konfiguration
+
+```text
+boxit
+boxit pack [<quelle>] [-o <ziel.txt>] [--data-mode full|schema|schema+sample] [--sample-size N] [--no-gitignore]
+```
+
+- Ohne Argumente packt `boxit` den aktuellen Ordner und schreibt standardmäßig `./boxit.txt` dorthin.
+- `boxit pack` akzeptiert dieselben Defaults. Explizite CLI-Optionen haben Vorrang vor der Projekt-Config.
+- `--no-gitignore` deaktiviert nur die projektlocale `.gitignore`; harte Excludes bleiben aktiv.
+- Projektspezifische Defaults stehen in `.boxit/config.toml`:
+
+```toml
+[pack]
+output = "boxit.txt"
+data_mode = "schema+sample"
+sample_size = 100
+overwrite = "previous" # oder "error"
+exclude = ["temporary/", "*.log"]
+```
+
+- `output` muss relativ zum Projektordner bleiben und dort bleiben.
+- `overwrite = "previous"` ersetzt nur ein erkanntes früheres `boxit`-Export; `"error"` bricht bei Konflikt ab.
+- `exclude` verwendet relative Gitwildmatch-Muster. Globale Gitignore-Regeln werden nicht gelesen.
+- Clean Break: `.bundle/config.toml` und `bundle.txt` werden nicht als Config/Output verwendet, bleiben unverändert und werden vom Scan ausgeschlossen.
+- Globale Installation: `uv tool install --reinstall .`. Ruby Bundler `/usr/bin/bundle` bleibt unverändert.
+
+## 3. Ausgabeformat
+
+Schematisches Beispiel (verkürzt):
+
+```xml
+<boxit version="2">
+  <manifest>
+    <entry path="hello.py" media_type="text/x-python" size="12" sha256="…" action="included" est_tokens="4" est_tokens_original="4"/>
+  </manifest>
+  <files>
+    <file path="hello.py" action="included">
+      <content>print(&quot;hi&quot;)</content>
+    </file>
+  </files>
+</boxit>
+```
+
+- Nach jedem `<entry>` im `<manifest>` steht ein Zeilenumbruch; `<content>`-Blöcke werden nicht umformatiert.
+- `<manifest>` enthält pro Datei `path`, `media_type`, `size`, `sha256`, `action`, optional `reason`, `est_tokens` und `est_tokens_original`.
+- `est_tokens` schätzt den finalen verarbeiteten Content; `est_tokens_original` schätzt den Originalinhalt. Beide verwenden grob `Zeichen / 4`, aufgerundet.
+- Für Textdateien zählen Originalzeichen; für Binärdateien dient die Originalbytegröße als grobe Proxy-Schätzung. Secrets und übersprungene Dateien haben keinen Originalwert.
+- `<file>`-Elemente enthalten `<content>`, `<metadata>` für Binärdateien oder einen gekennzeichneten `<placeholder>` für Ausschlüsse und Fehler.
+- Der Terminal-Output am Ende zeigt die Summen für verarbeitete und originale Tokens.
+
+## 4. Dateitypen und Verarbeitung
+
+| Typ | v0.2-Verhalten |
+|---|---|
+| Code und Text | Volltext aufnehmen, XML-escapen. |
+| JSON | Schema/Struktur und je nach Modus vollständige Daten, nur Schema oder deterministische Stichprobe. |
+| CSV | Header, Spaltentypen und Zeilenanzahl; dieselben drei Datenmodi. |
+| Jupyter (`.ipynb`) | Zellquellen und sinnvolle Metadaten erhalten; `outputs`, `execution_count` und `attachments` entfernen. |
+| PDF | Text mit `pypdf`; bei Fehlern Warnung und gekennzeichneter Platzhalter. |
+| XLSX (`.xlsx`) | Sheets mit `openpyxl`; je Sheet Schema, Stichprobe oder vollständige Tabellenzeilen nach `data_mode`. |
+| Parquet (`.parquet`) | Arrow-Schema plus Schema/Sample/Full mit `pyarrow`; Binärwerte werden nicht roh ausgegeben. |
+| DOCX (`.docx`) | Absätze und Tabellen mit `python-docx` als Text extrahieren. |
+| Binärdateien/unbekannte Formate | Nur Pfad, Medientyp, Originalgröße und SHA-256 als Metadaten/Platzhalter. |
+| Secrets | Standardmäßig ausschließen, warnen und ohne Lesen/Hash im Manifest protokollieren. |
+
+Parserfehler neuer Formate werden wie PDF-Fehler als Warnung und `<placeholder>` behandelt.
+
+## 5. Excludes und Robustheit
+
+- Standard-`skipped`: `uv.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock`, `node_modules`, `dist`, `build`, `.pytest_cache`, `.git`, `.venv`, `__pycache__`, `.DS_Store` und die Legacy-Pfade `.bundle`/`bundle.txt`.
+- Projekt-.gitignore wird mit `pathspec` ausgewertet, einschließlich Negation. `--no-gitignore` schaltet nur diesen Layer ab.
+- Config-`exclude`-Muster werden zusätzlich angewendet. Secrets, Symlinks und die Zieldatei haben immer Vorrang.
+- `_array_item_schema()` untersucht maximal 100 Array-Elemente rekursiv. Größere Arrays setzen `schema_truncated=true` und `items_inspected`; deterministische `one_of`-Varianten bleiben erhalten.
+- Symlinks werden nicht gefolgt; die Zieldatei wird nicht rekursiv eingelesen; fremde vorhandene Zieldateien werden nicht überschrieben.
+- Hart excludeste Output-Pfade, Legacy-`bundle.txt` und `.boxit/config.toml` werden als Ziel abgelehnt.
+- Vorherige Exporte werden vollständig als wohlgeformtes `<boxit version="2">`-Dokument mit `manifest` und `files` validiert.
+- CR und CRLF werden als XML-Zeichenreferenzen serialisiert, damit geparste Contents unverändert bleiben; BOM-fähige `.gitignore`-Dateien werden unterstützt.
+- Der MVP hält XML und JSON-Schemata im Arbeitsspeicher; für sehr große Inputs ist Streaming später nötig. Secret-Erkennung ist dateinamenbasiert.
+
+## 6. Akzeptanzkriterien
+
+1. Ein gemischter Testordner erzeugt eine per XML-Parser lesbare `<boxit version="2">`-Datei mit Manifest.
+2. Rename, `.boxit/config.toml`, `boxit.txt` und Clean-Break-Legacy-Verhalten sind getestet.
+3. Harte Excludes, Projekt-.gitignore, Negation, Config-Excludes und `--no-gitignore` sind nachweisbar.
+4. JSON/CSV/XLSX/Parquet-Verhalten ist für die Datenmodi nachweisbar; DOCX liefert Text.
+5. Notebooks enthalten keine Outputs, Execution Counts oder Base64-Attachments; Binärpayloads werden nicht ausgegeben.
+6. Manifest enthält Zeilenumbrüche nach Einträgen sowie `est_tokens`/`est_tokens_original`; Terminal zeigt Gesamtsummen.
+7. Große JSON-Arrays werden auf 100 rekursiv untersuchte Elemente begrenzt und als gekürzt markiert.
+8. `uv run python -m unittest discover -s tests -v` und der Syntaxcheck sind erfolgreich.
+
+## 7. Roadmap
+
+Später optional: ein ausschließlich lokales LLM kann sehr große Dokumente oder das erzeugte Export zusammenfassen. Diese Funktion erhält einen eigenen Implementationsplan und verursacht keinen Netzwerkverkehr.
