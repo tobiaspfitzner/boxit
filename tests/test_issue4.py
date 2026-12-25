@@ -8,9 +8,19 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 from xml.etree import ElementTree as ET
 
-from boxit.ai import AIConfig, AIError, _cache_key, parse_ai_config, summarize_text, triage_manifest
+from boxit.ai import (
+    AIConfig,
+    AIError,
+    _cache_key,
+    _parse_symbol_summary_response,
+    _request_json,
+    parse_ai_config,
+    summarize_text,
+    triage_manifest,
+)
 from boxit.cli import main
 from boxit.config import load_config
 from boxit.packager import pack_project
@@ -113,6 +123,70 @@ class Issue4Tests(unittest.TestCase):
             self.assertEqual(result, 0)
             mocked.assert_not_called()
             self.assertIn("no effect", stderr)
+
+    def test_symbol_json_fences_and_schema_normalization(self) -> None:
+        cases = [
+            (
+                "```json\n{\"role\":\"does work\",\"calls\":\"helper\",\"risks\":null}\n```",
+                {"role": "does work", "calls": ["helper"], "risks": []},
+            ),
+            (
+                "Result:\n{\"summary\":\"does work\"}\nDone",
+                {"role": "does work", "calls": [], "risks": []},
+            ),
+            (
+                "Note {\"foo\":1}\n{\"role\":\"does work\",\"calls\":[]}",
+                {"role": "does work", "calls": [], "risks": []},
+            ),
+            (
+                "```json\n{\"foo\":1}\n{\"role\":\"does work\",\"calls\":[]}\n```",
+                {"role": "does work", "calls": [], "risks": []},
+            ),
+            (
+                "{\"role\":\"does work\",\"calls\":\"helper\",\"risks\":\"risk\"}",
+                {"role": "does work", "calls": ["helper"], "risks": ["risk"]},
+            ),
+        ]
+        for content, expected in cases:
+            with self.subTest(content=content):
+                self.assertEqual(
+                    _parse_symbol_summary_response(response_with_content(content)), expected
+                )
+        with self.assertRaisesRegex(AIError, "missing key 'role'"):
+            _parse_symbol_summary_response(response_with_content("{\"calls\":[]}"))
+        with self.assertRaisesRegex(AIError, "calls.*list"):
+            _parse_symbol_summary_response(
+                response_with_content("{\"role\":\"x\",\"calls\":[1]}")
+            )
+        with self.assertRaisesRegex(AIError, "JSON decode error"):
+            _parse_symbol_summary_response(response_with_content("not json"))
+
+    def test_ai_error_reasons(self) -> None:
+        config = AIConfig(cache=False)
+        cache_dir = self.base / "cache"
+        with patch(
+            "boxit.ai.urlopen",
+            side_effect=HTTPError("http://localhost", 429, "too many", {}, None),
+        ):
+            with self.assertRaisesRegex(AIError, "HTTP 429"):
+                _request_json(config, {}, "key", cache_dir, source_root=self.base)
+        with patch("boxit.ai.urlopen", side_effect=TimeoutError("timeout")):
+            with self.assertRaisesRegex(AIError, "timeout"):
+                _request_json(config, {}, "key", cache_dir, source_root=self.base)
+
+        class RawResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"not-json"
+
+        with patch("boxit.ai.urlopen", return_value=RawResponse()):
+            with self.assertRaisesRegex(AIError, "JSON decode error"):
+                _request_json(config, {}, "key", cache_dir, source_root=self.base)
 
     def test_triage_valid_mapping_and_secret_exclusion(self) -> None:
         self.write("a.py", "def long_function() -> int:\n    result = 1 + 2 + 3 + 4 + 5\n    print(result)\n    return result\n" + "    print('padding')\n" * 20)

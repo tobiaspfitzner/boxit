@@ -5,8 +5,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from http.client import InvalidURL
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
@@ -151,15 +153,38 @@ def _request_json(
         )
         with urlopen(request, timeout=config.timeout) as response:
             raw = response.read()
-        data = json.loads(raw.decode("utf-8"))
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except json.JSONDecodeError as exc:
+            raise AIError(f"JSON decode error: {exc.msg}") from exc
+        except UnicodeError as exc:
+            raise AIError("invalid AI response encoding") from exc
         if not isinstance(data, dict):
-            raise AIError("invalid AI response")
-        if not _valid_response(validator, data):
-            raise AIError("invalid AI response")
+            raise AIError("invalid AI response: expected JSON object")
+        if validator is not None:
+            try:
+                valid = validator(data)
+            except AIError:
+                raise
+            except Exception as exc:
+                raise AIError(f"invalid AI response: {exc}") from exc
+            if valid is False:
+                raise AIError("invalid AI response")
     except AIError:
         raise
-    except (OSError, TimeoutError, UnicodeError, ValueError, TypeError, InvalidURL) as exc:
-        raise AIError("AI request failed") from exc
+    except HTTPError as exc:
+        raise AIError(f"HTTP {exc.code}: {exc.reason}") from exc
+    except TimeoutError as exc:
+        raise AIError("timeout") from exc
+    except URLError as exc:
+        reason = exc.reason
+        if isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
+            raise AIError("timeout") from exc
+        raise AIError(f"AI request failed: {reason}") from exc
+    except UnicodeError as exc:
+        raise AIError("invalid AI response encoding") from exc
+    except (OSError, ValueError, TypeError, InvalidURL) as exc:
+        raise AIError(f"AI request failed: {exc}") from exc
 
     if config.cache:
         try:
@@ -188,50 +213,134 @@ def _extract_content(response: dict) -> str:
     raise AIError("invalid AI response content")
 
 
+_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
+
+
+def _json_source(text: str) -> str:
+    stripped = text.strip()
+    fence = _JSON_FENCE_RE.search(stripped)
+    return fence.group(1).strip() if fence else stripped
+
+
+def _looks_like_json(text: str) -> bool:
+    stripped = _json_source(text).lstrip()
+    return stripped.startswith(("{", "["))
+
+
+def _load_json(text: str, validator=None) -> object:
+    source = _json_source(text)
+    last_error: json.JSONDecodeError | None = None
+    first_value = None
+    found = False
+
+    def consider(value: object) -> tuple[object, bool]:
+        nonlocal first_value, found
+        if not found:
+            first_value = value
+            found = True
+        if validator is None:
+            return value, True
+        try:
+            return value, bool(validator(value))
+        except Exception:
+            return value, False
+
+    decoder = json.JSONDecoder()
+    starts = [index for index, char in enumerate(source) if char == "{"]
+    for start in starts[:20]:
+        try:
+            value, _ = decoder.raw_decode(source[start:])
+        except json.JSONDecodeError as exc:
+            last_error = exc
+            continue
+        selected, accepted = consider(value)
+        if accepted:
+            return selected
+    try:
+        value = json.loads(source)
+    except json.JSONDecodeError as exc:
+        last_error = exc
+    else:
+        selected, accepted = consider(value)
+        if accepted:
+            return selected
+    if found:
+        return first_value
+    if last_error is not None:
+        raise AIError(f"JSON decode error: {last_error.msg}") from last_error
+    raise AIError("JSON decode error: empty response")
+
+
 def _parse_summary_response(response: dict) -> str:
     text = _extract_content(response)
     if not text.strip():
         raise AIError("empty AI summary")
     try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
+        parsed = _load_json(
+            text, validator=lambda value: isinstance(value, dict) and "summary" in value
+        )
+    except AIError:
+        if _looks_like_json(text):
+            raise
         return text
     if isinstance(parsed, dict):
         summary = parsed.get("summary")
         if not isinstance(summary, str) or not summary.strip():
-            raise AIError("invalid summary JSON")
+            raise AIError("invalid summary JSON: missing key 'summary'")
         return summary
     return text
+
+
+def _normalize_symbol_summary(value: object) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise AIError("invalid symbol summary: expected JSON object")
+    role = value.get("role")
+    summary = value.get("summary")
+    if not isinstance(role, str) or not role.strip():
+        if isinstance(summary, str) and summary.strip():
+            role = summary.strip()
+        else:
+            raise AIError("missing key 'role'")
+    else:
+        role = role.strip()
+    normalized: dict[str, object] = {"role": role}
+    for key in ("calls", "risks"):
+        item = value.get(key)
+        if item is None:
+            normalized[key] = []
+        elif isinstance(item, str):
+            normalized[key] = [item]
+        elif isinstance(item, list) and all(isinstance(entry, str) for entry in item):
+            normalized[key] = item
+        else:
+            raise AIError(f"invalid symbol summary: '{key}' must be a list of strings")
+    return normalized
+
+
+def _parse_symbol_summary_response(response: dict) -> dict[str, object]:
+    return _normalize_symbol_summary(
+        _load_json(
+            _extract_content(response),
+            validator=lambda value: isinstance(value, dict)
+            and ("role" in value or "summary" in value),
+        )
+    )
 
 
 def _parse_triage_response(response: dict, expected: set[str]) -> dict[str, str]:
     content = _extract_content(response)
     try:
-        actions = json.loads(content)
-    except (json.JSONDecodeError, TypeError) as exc:
-        raise AIError("invalid triage JSON") from exc
+        actions = _load_json(
+            content, validator=lambda value: isinstance(value, dict) and set(value) == expected
+        )
+    except AIError as exc:
+        raise AIError(f"invalid triage JSON: {exc}") from exc
     if not isinstance(actions, dict) or set(actions) != expected:
         raise AIError("triage paths do not match manifest")
     for path, action in actions.items():
         if not isinstance(path, str) or not isinstance(action, str) or action not in ALLOWED_TRIAGE_ACTIONS:
             raise AIError("invalid triage action")
     return actions
-
-
-def _parse_summary_response(response: dict) -> str:
-    text = _extract_content(response)
-    if not text.strip():
-        raise AIError("empty AI summary")
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        return text
-    if isinstance(parsed, dict):
-        summary = parsed.get("summary")
-        if not isinstance(summary, str) or not summary.strip():
-            raise AIError("invalid summary JSON")
-        return summary
-    return text
 
 
 def triage_manifest(
@@ -266,11 +375,8 @@ def triage_manifest(
     expected = {item["path"] for item in compact}
 
     def validate(response: dict) -> bool:
-        try:
-            _parse_triage_response(response, expected)
-            return True
-        except (AIError, ValueError, TypeError, json.JSONDecodeError):
-            return False
+        _parse_triage_response(response, expected)
+        return True
 
     response = _request_json(config, payload, cache_key, cache_dir, validator=validate, source_root=source_root)
     return _parse_triage_response(response, expected)
@@ -300,11 +406,8 @@ def summarize_text(
         {"path": relative_path, "content": content, "model": config.model, "mode": "summary"}
     )
     def validate(response: dict) -> bool:
-        try:
-            _parse_summary_response(response)
-            return True
-        except (AIError, ValueError, TypeError, json.JSONDecodeError):
-            return False
+        _parse_summary_response(response)
+        return True
 
     response = _request_json(config, payload, cache_key, cache_dir, validator=validate, source_root=source_root)
     return _parse_summary_response(response)

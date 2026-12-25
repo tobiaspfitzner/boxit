@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .ai import AIConfig, AIError, _extract_content, _request_json
+from .ai import AIConfig, AIError, _parse_symbol_summary_response, _request_json
 from .budget import matches_focus
 from .outline import (
     JS_TS_SUFFIXES,
@@ -26,6 +26,7 @@ from .outline import (
     _outline_statement_end,
     _static_import,
     _skip_space,
+    outline_content,
 )
 
 
@@ -403,18 +404,6 @@ def _candidates(symbols: list[Symbol], minimum_tokens: int):
             yield from _candidates(symbol.children, minimum_tokens)
 
 
-def _valid_summary(value: object) -> bool:
-    return (
-        isinstance(value, dict)
-        and isinstance(value.get("role"), str)
-        and bool(value["role"].strip())
-        and isinstance(value.get("calls"), list)
-        and all(isinstance(item, str) for item in value["calls"])
-        and isinstance(value.get("risks"), list)
-        and all(isinstance(item, str) for item in value["risks"])
-    )
-
-
 def _summary_marker(symbol: Symbol, summary: dict, suffix: str) -> str:
     compact = json.dumps(summary, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     if suffix == ".py":
@@ -470,11 +459,8 @@ def render_symbols(
         cache_key = hashlib.sha256(cache_material.encode("utf-8")).hexdigest()
 
         def validate(response: object) -> bool:
-            try:
-                value = json.loads(_extract_content(response))
-                return _valid_summary(value)
-            except Exception:
-                return False
+            _parse_symbol_summary_response(response)
+            return True
 
         payload = {
             "model": config.model,
@@ -501,15 +487,10 @@ def render_symbols(
             validator=validate,
             source_root=source_root,
         )
-        value = json.loads(_extract_content(response))
-        if not _valid_summary(value):
-            raise AIError("invalid symbol summary")
-        return {
-            "role": value["role"],
-            "calls": value["calls"],
-            "risks": value["risks"],
-        }
+        return _parse_symbol_summary_response(response)
 
+    failed = False
+    successful = 0
     with ThreadPoolExecutor(max_workers=max(1, min(config.workers, len(candidates)))) as executor:
         futures = {executor.submit(summarize, symbol): symbol for symbol in candidates}
         for future in as_completed(futures):
@@ -520,29 +501,66 @@ def render_symbols(
                 if len(marker) >= len(symbol.body):
                     raise AIError("symbol summary is not shorter")
                 replacements[symbol.key] = (marker, "summarized", "symbol summary")
+                successful += 1
             except Exception as exc:
+                failed = True
                 warnings.append(f"symbol summary failed for {symbol.path} {symbol.name}: {exc}")
                 outline = _fallback_replacement(symbol, suffix)
                 if outline is not None:
                     replacements[symbol.key] = (outline, "outline", "symbol outline fallback")
 
-    warnings.sort()
-    by_key = {symbol.key: symbol for symbol in candidates}
-    ordered = sorted(
-        replacements.items(), key=lambda item: by_key[item[0]].body_start, reverse=True
-    )
-    if suffix == ".py":
-        rendered = source_text.encode("utf-8")
-        for key, (replacement, _, _) in ordered:
-            symbol = by_key[key]
-            rendered = rendered[: symbol.body_start] + replacement.encode("utf-8") + rendered[symbol.body_end :]
-        rendered_text = rendered.decode("utf-8")
-    else:
+    def apply_replacements(replacements: dict, by_key: dict) -> str:
+        ordered = sorted(
+            replacements.items(), key=lambda item: by_key[item[0]].body_start, reverse=True
+        )
+        if suffix == ".py":
+            rendered = source_text.encode("utf-8")
+            for key, (replacement, _, _) in ordered:
+                symbol = by_key[key]
+                rendered = rendered[: symbol.body_start] + replacement.encode("utf-8") + rendered[symbol.body_end :]
+            return rendered.decode("utf-8")
         rendered_text = source_text
         for key, (replacement, _, _) in ordered:
             symbol = by_key[key]
             rendered_text = rendered_text[: symbol.body_start] + replacement + rendered_text[symbol.body_end :]
+        return rendered_text
 
+    by_key = {symbol.key: symbol for symbol in candidates}
+    rendered_text = apply_replacements(replacements, by_key)
+    if failed and successful == 0:
+        def walk(items):
+            for symbol in items:
+                yield symbol
+                yield from walk(symbol.children)
+
+        all_symbols = list(walk(symbols))
+        has_focused = any(symbol.focused for symbol in all_symbols)
+        large_parent = any(
+            symbol.children and _tokens(len(symbol.body)) >= config.symbol_min_tokens
+            for symbol in all_symbols
+        )
+        if not has_focused and (large_parent or len(rendered_text) * 2 > len(source_text)):
+            try:
+                outline = outline_content(path, source_text)
+            except (SyntaxError, ValueError, TypeError):
+                outline = None
+            if (
+                outline is not None
+                and outline[0] == "outline"
+                and len(outline[1]) < len(rendered_text)
+            ):
+                return bom + outline[1], "outline", "symbol outline fallback", sorted(warnings)
+            root_replacements = {}
+            for symbol in symbols:
+                stub = _fallback_replacement(symbol, suffix)
+                if stub is not None:
+                    root_replacements[symbol.key] = (stub, "outline", "symbol outline fallback")
+            if root_replacements:
+                replacements = root_replacements
+                by_key = {symbol.key: symbol for symbol in symbols}
+                rendered_text = apply_replacements(replacements, by_key)
+
+    warnings.sort()
     if not replacements:
         return text, None, None, warnings
     actions = {action for _, action, _ in replacements.values()}

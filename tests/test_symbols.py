@@ -10,6 +10,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import URLError
 from xml.etree import ElementTree as ET
 
 from boxit.ai import AIConfig, parse_ai_config
@@ -323,6 +324,124 @@ class SymbolTests(unittest.TestCase):
         self.assertEqual(result, 0)
         mocked.assert_not_called()
         self.assertNotIn("@boxit-summary", second.read_text(encoding="utf-8"))
+
+    def test_symbol_response_normalization_and_warning_reason(self) -> None:
+        text = big_js_function("big")
+        fenced = "```json\n{\"summary\":\"does work\",\"calls\":\"helper\",\"risks\":null}\n```"
+        with patch("boxit.ai.urlopen", return_value=FakeResponse(response_with_content(fenced))):
+            rendered, action, _, warnings = self.render(
+                text, "sample.js", AIConfig(symbol_min_tokens=1, workers=1, cache=False)
+            )
+        self.assertEqual(action, "summarized")
+        self.assertEqual(warnings, [])
+        self.assertIn('"role":"does work"', rendered)
+        self.assertIn('"calls":["helper"]', rendered)
+        self.assertIn('"risks":[]', rendered)
+
+        with patch(
+            "boxit.ai.urlopen",
+            return_value=FakeResponse(response_with_content("{\"calls\":[]}")),
+        ):
+            _, action, _, warnings = self.render(
+                text, "sample.js", AIConfig(symbol_min_tokens=1, workers=1, cache=False)
+            )
+        self.assertEqual(action, "outline")
+        self.assertTrue(any("missing key 'role'" in warning for warning in warnings))
+
+    def test_partial_symbol_failure_keeps_success_and_stub(self) -> None:
+        statements = "  let value = 1;\n" + "".join(
+            f"  value += {index};\n" for index in range(2, 22)
+        )
+        text = (
+            "export function outer() {\n"
+            + statements
+            + "  function first() {\n"
+            + statements.replace("  ", "    ")
+            + "    return 1;\n  }\n"
+            + "  function second() {\n"
+            + statements.replace("  ", "    ")
+            + "    return 2;\n  }\n"
+            + "  return first();\n}\n"
+        )
+
+        def fake_request(config, payload, *args, **kwargs):
+            symbol = json.loads(payload["messages"][0]["content"])["symbol"]
+            if symbol.endswith("first"):
+                return response_with_content(summary_content())
+            raise TimeoutError("second failed")
+
+        with patch("boxit.symbols._request_json", side_effect=fake_request):
+            rendered, action, _, warnings = self.render(
+                text, "partial.js", AIConfig(symbol_min_tokens=1, workers=1, cache=False)
+            )
+        self.assertEqual(action, "summarized")
+        self.assertEqual(rendered.count("@boxit-summary"), 1)
+        self.assertEqual(rendered.count("/* ... */"), 1)
+        self.assertIn("function first()", rendered)
+        self.assertIn("function second()", rendered)
+        self.assertTrue(any("second failed" in warning for warning in warnings))
+
+    def test_symbol_endpoint_failure_uses_compact_outline(self) -> None:
+        body = "  let value = 1;\n" + "".join(
+            f"  value += {index};\n" for index in range(2, 22)
+        )
+        nested = (
+            "export function outer() {\n"
+            + body
+            + "  function inner() {\n"
+            + body.replace("  ", "    ")
+            + "  return inner();\n}\n  return inner();\n}\n"
+            + big_js_function("after")
+        )
+        (self.source / "nested.js").write_text(nested, encoding="utf-8")
+        (self.source / ".boxit").mkdir()
+        (self.source / ".boxit" / "config.toml").write_text(
+            "[pack]\ncode_mode = \"outline\"\n"
+            "[ai]\nendpoint = \"http://127.0.0.1:1/v1\"\n"
+            "model = \"mistral-small-latest\"\nsymbol_min_tokens = 1\n"
+            "workers = 1\ncache = false\n",
+            encoding="utf-8",
+        )
+
+        def run(output_name: str, symbol: bool) -> tuple[int, dict, str, int, int, str]:
+            output = self.base / output_name
+            stderr = io.StringIO()
+            with (
+                patch("boxit.ai.urlopen", side_effect=URLError("connection failed")) as mocked,
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(stderr),
+            ):
+                result = main(
+                    ["pack", str(self.source), "-o", str(output)]
+                    + (["--symbol-summarize"] if symbol else [])
+                )
+            self.assertEqual(result, 0)
+            root = ET.parse(output).getroot()
+            entries = {entry.attrib["path"]: entry for entry in root.find("manifest")}
+            tokens = sum(int(entry.attrib.get("est_tokens", "0")) for entry in root.find("manifest"))
+            original = sum(
+                int(entry.attrib.get("est_tokens_original", "0"))
+                for entry in root.find("manifest")
+            )
+            content = next(
+                element.find("content").text or ""
+                for element in root.find("files")
+                if element.attrib["path"] == "nested.js"
+            )
+            return tokens, entries, content, original, mocked.call_count, stderr.getvalue()
+
+        baseline_tokens, _, _, _, baseline_calls, _ = run("baseline.txt", False)
+        symbol_tokens, entries, content, original_tokens, symbol_calls, errors = run(
+            "symbol.txt", True
+        )
+        self.assertEqual(baseline_calls, 0)
+        self.assertGreater(symbol_calls, 0)
+        self.assertEqual(symbol_tokens, baseline_tokens)
+        self.assertLess(symbol_tokens, original_tokens // 4)
+        self.assertEqual(entries["nested.js"].attrib["reason"], "symbol outline fallback")
+        self.assertNotIn("value += 20", content)
+        self.assertIn("export function outer() { ... }", content)
+        self.assertIn("connection failed", errors)
 
     def test_invalid_timeout_and_oversize_fall_back_to_outline(self) -> None:
         text = big_python()

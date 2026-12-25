@@ -491,6 +491,16 @@ def _apply_symbol_summaries(
             path, text, config, focus, cache_dir, source_path
         )
         warnings.extend(symbol_warnings)
+        if not focus and action == "outline" and len(rendered) * 2 > len(text):
+            fallback = outline_content(path, text)
+            if (
+                fallback is not None
+                and fallback[0] == "outline"
+                and len(fallback[1]) < len(text)
+                and len(fallback[1]) < len(rendered)
+            ):
+                rendered = fallback[1]
+                reason = "symbol outline fallback"
         if action is None:
             continue
         results[index] = replace(
