@@ -15,7 +15,7 @@ from xml.etree import ElementTree as ET
 from boxit.ai import AIConfig, parse_ai_config
 from boxit.cli import main
 from boxit.packager import pack_project
-from boxit.symbols import render_symbols
+from boxit.symbols import _js_symbols, render_symbols
 
 
 def response_with_content(content: str) -> dict:
@@ -46,6 +46,25 @@ def big_python(name: str = "big", padding: int = 20) -> str:
     lines.extend("    # padding padding padding padding" for _ in range(padding))
     lines.append("    return value")
     return "\n".join(lines) + "\n"
+
+
+def big_js_function(name: str) -> str:
+    return (
+        f"export function {name}() {{\n"
+        "  let value = 1;\n"
+        + "".join(f"  value += {index};\n" for index in range(2, 22))
+        + "  return value;\n}\n"
+    )
+
+
+def big_js_method() -> str:
+    return (
+        "export class BigClass {\n"
+        "  method() {\n"
+        "    let value = 1;\n"
+        + "".join(f"    value += {index};\n" for index in range(2, 22))
+        + "    return value;\n  }\n}\n"
+    )
 
 
 class SymbolTests(unittest.TestCase):
@@ -136,6 +155,117 @@ class SymbolTests(unittest.TestCase):
                 self.assertEqual(request.call_count, 1)
                 self.assertEqual(warnings, [])
                 self.assertIn("@boxit-summary", rendered)
+
+    def test_js_tolerant_extraction_and_packaged_summaries(self) -> None:
+        (self.source / "runtime.js").write_text(
+            "if (ready) { const hidden = 1; }\n"
+            "for (let index = 0; index < 2; index++) { const hidden = index; }\n"
+            "(() => { registerChart({}); })();\n"
+            "registerChart({});\n" + big_js_function("runtimeBig"),
+            encoding="utf-8",
+        )
+        (self.source / "multi.js").write_text(
+            "let a = 1, b = 2;\n" + big_js_function("multiBig"), encoding="utf-8"
+        )
+        (self.source / "arrows.ts").write_text(
+            "const expression = x => x + 1;\n"
+            + big_js_function("arrowBig")
+            + big_js_method(),
+            encoding="utf-8",
+        )
+        (self.source / "types.d.ts").write_text(
+            "export interface Options { name: string; }\n"
+            "export declare function make(): string;\n"
+            "export declare function build(): BuildResult & { error?: string };\n"
+            "export declare function load(): Promise<{ value: string }>;\n"
+            "export declare const value: number;\n",
+            encoding="utf-8",
+        )
+        (self.source / ".boxit").mkdir()
+        (self.source / ".boxit" / "config.toml").write_text(
+            "[ai]\nsymbol_min_tokens = 1\nworkers = 1\ncache = false\n",
+            encoding="utf-8",
+        )
+        output = self.base / "js-symbols.txt"
+        with patch("boxit.ai.urlopen", return_value=FakeResponse(response_with_content(summary_content()))) as mocked:
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                result = main(["pack", str(self.source), "-o", str(output), "--symbol-summarize"])
+        self.assertEqual(result, 0)
+        self.assertEqual(mocked.call_count, 4)
+        root = ET.parse(output).getroot()
+        entries = {entry.attrib["path"]: entry for entry in root.find("manifest")}
+        contents = {
+            element.attrib["path"]: element.find("content").text or ""
+            for element in root.find("files")
+        }
+        for name in ("runtime.js", "multi.js", "arrows.ts"):
+            self.assertEqual(entries[name].attrib["action"], "summarized")
+            self.assertEqual(entries[name].attrib["reason"], "symbol summary")
+        self.assertEqual(entries["types.d.ts"].attrib["action"], "included")
+        self.assertEqual(contents["runtime.js"].count("@boxit-summary"), 1)
+        self.assertEqual(contents["multi.js"].count("@boxit-summary"), 1)
+        self.assertEqual(contents["arrows.ts"].count("@boxit-summary"), 2)
+        self.assertIn("let a = 1, b = 2;", contents["multi.js"])
+        self.assertIn("const expression = x => x + 1;", contents["arrows.ts"])
+        self.assertIn("registerChart({});", contents["runtime.js"])
+        self.assertIn("export declare function make(): string;", contents["types.d.ts"])
+        self.assertNotIn("@boxit-summary", contents["types.d.ts"])
+
+    def test_js_same_line_declarations_keep_distinct_bodies(self) -> None:
+        text = big_js_function("first").rstrip() + " " + big_js_function("second")
+        with patch("boxit.symbols._request_json", side_effect=lambda *args, **kwargs: response_with_content(summary_content())):
+            rendered, action, _, warnings = self.render(
+                text, "same-line.js", AIConfig(symbol_min_tokens=1, workers=1, cache=False)
+            )
+        self.assertEqual(action, "summarized")
+        self.assertEqual(warnings, [])
+        self.assertEqual(rendered.count("@boxit-summary"), 2)
+        self.assertIn("function first()", rendered)
+        self.assertIn("function second()", rendered)
+
+    def test_js_anonymous_expressions_are_skipped(self) -> None:
+        text = (
+            "const f = function() { return 1; };\n"
+            "const C = class { method() { return 1; } };\n"
+            "export function ok() { return 2; }\n"
+        )
+        symbols = _js_symbols(text, "expressions.js", ())
+        self.assertEqual([symbol.name for symbol in symbols], ["ok"])
+
+    def test_js_same_line_declarations_are_linear(self) -> None:
+        text = " ".join(
+            f"export function f{index}() {{ return {index}; }}"
+            for index in range(1000)
+        )
+        started = time.perf_counter()
+        symbols = _js_symbols(text, "same-line.js", ())
+        elapsed = time.perf_counter() - started
+        self.assertEqual(len(symbols), 1000)
+        self.assertLess(elapsed, 0.5, f"same-line extraction took {elapsed:.3f}s")
+
+    def test_js_typescript_return_types_keep_real_body_spans(self) -> None:
+        statements = "  let value = 1;\n" + "".join(
+            f"  value += {index};\n" for index in range(2, 22)
+        )
+        text = (
+            "export function objectBig(): { value: number } {\n"
+            + statements
+            + "  return { value };\n}\n"
+            "export function promiseBig(): Promise<{ value: number }> {\n"
+            + statements
+            + "  return Promise.resolve({ value });\n}\n"
+        )
+        with patch("boxit.symbols._request_json", side_effect=lambda *args, **kwargs: response_with_content(summary_content())):
+            rendered, action, _, warnings = self.render(
+                text, "types.ts", AIConfig(symbol_min_tokens=1, workers=1, cache=False)
+            )
+        self.assertEqual(action, "summarized")
+        self.assertEqual(warnings, [])
+        self.assertEqual(rendered.count("@boxit-summary"), 2)
+        self.assertIn("objectBig(): { value: number }", rendered)
+        self.assertIn("promiseBig(): Promise<{ value: number }>", rendered)
+        self.assertNotIn("return { value }", rendered)
+        self.assertNotIn("Promise.resolve", rendered)
 
     def test_deep_nested_js_symbols_fall_back_safely(self) -> None:
         text = "".join(f"function f{index}() {{\n" for index in range(150)) + "return 1;\n" + "}\n" * 150

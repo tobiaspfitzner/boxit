@@ -14,20 +14,18 @@ from .outline import (
     JS_TS_SUFFIXES,
     OUTLINE_SUFFIXES,
     _DECL_RE,
-    _contains_declaration_keyword,
     _delimiter_info,
     _find_arrow_outline,
-    _find_top_level,
+    _find_header_char,
     _find_type_assignment_outline,
-    _has_jsx,
     _has_top_level_comma_outline,
     _import_export_end,
+    _is_declaration_start,
     _keyword_at,
     _mask_js,
     _outline_statement_end,
     _static_import,
     _skip_space,
-    _statement_end,
 )
 
 
@@ -151,40 +149,79 @@ def _declaration_name(source: str, match: re.Match[str], kind: str) -> str:
     return found.group(1)
 
 
+def _is_type_only_brace(masked: str, start: int, end: int) -> bool:
+    header = masked[start:end].rstrip()
+    if not header:
+        return False
+    if header.endswith((":", "&", "|", "?")):
+        return True
+    match = re.search(r"([A-Za-z_$][\w$]*)$", header)
+    return bool(match and match.group(1) in {"extends", "implements"})
+
+
 def _js_callable(
     masked: str,
     match: re.Match[str],
     kind: str,
     pairs: dict[int, int],
     depths: list[int],
+    end: int | None = None,
 ) -> tuple[int, int, int] | None:
-    if kind == "class":
-        opening = _find_top_level(masked, match.end(), "{", depths)
-        if opening < 0 or opening not in pairs:
-            raise ValueError("missing class body")
-        return opening + 1, pairs[opening], pairs[opening] + 1
-
-    opening_paren = _find_top_level(masked, match.end(), "(", depths)
-    if opening_paren < 0 or opening_paren not in pairs:
-        raise ValueError("missing function parameters")
-    after_params = pairs[opening_paren] + 1
-    next_index = _skip_space(masked, after_params)
-    if next_index < len(masked) and masked[next_index] == "{":
-        opening = next_index
-    else:
-        opening = _find_top_level(masked, after_params, "{", depths)
-    if opening < 0 or opening not in pairs:
+    limit = len(masked) if end is None else end
+    if "declare" in (match.group("prefix") or ""):
         return None
-    between = masked[after_params : opening + 1]
-    if re.match(r"\s*:\s*\{", between):
-        raise ValueError("unsupported return type")
-    declaration_end = _statement_end(masked, opening, depths)
-    second_open = _find_top_level(
-        masked, pairs[opening] + 1, "{", depths, declaration_end
-    )
-    if second_open >= 0:
-        raise ValueError("unsupported return type")
-    return opening + 1, pairs[opening], pairs[opening] + 1
+    if kind == "class":
+        index = match.end()
+        header_start = index
+    elif kind in {"function", "method"}:
+        opening_paren = _find_header_char(
+            masked, match.end(), "(", depths, limit
+        )
+        if opening_paren < 0 or opening_paren not in pairs:
+            return None
+        index = pairs[opening_paren] + 1
+        if index > limit:
+            return None
+        header_start = index
+    else:
+        return None
+
+    angle_depth = 0
+    while index < limit:
+        char = masked[index]
+        if char in "([{" and index in pairs:
+            if char == "{" and depths[index] == 0 and angle_depth == 0:
+                if not _is_type_only_brace(masked, header_start, index):
+                    closing = pairs[index]
+                    if closing >= limit:
+                        return None
+                    symbol_end = closing + 1
+                    if symbol_end < limit and masked[symbol_end] == ";":
+                        symbol_end += 1
+                    return index + 1, closing, symbol_end
+            index = pairs[index] + 1
+            continue
+        if char == "<":
+            angle_depth += 1
+        elif char == ">" and angle_depth > 0:
+            angle_depth -= 1
+        elif depths[index] == 0 and angle_depth == 0:
+            if char in ";}":
+                return None
+            if char in "\r\n\u2028\u2029":
+                next_index = index + 1
+                while next_index < limit and masked[next_index].isspace():
+                    next_index += 1
+                if next_index >= limit:
+                    return None
+                if _is_declaration_start(masked, next_index):
+                    return None
+                if kind == "method":
+                    method_match = _METHOD_RE.match(masked, next_index)
+                    if method_match and method_match.group("name") not in _NON_METHOD_WORDS:
+                        return None
+        index += 1
+    return None
 
 
 def _js_arrow(
@@ -197,7 +234,7 @@ def _js_arrow(
         masked, depths, match.start(), match.end(), "variable"
     )
     if _has_top_level_comma_outline(masked, match.end(), statement_end, depths):
-        raise ValueError("multiple declarators are unsupported")
+        return None
     assignment = _find_type_assignment_outline(
         masked, match.end(), statement_end, depths
     )
@@ -207,17 +244,15 @@ def _js_arrow(
     if arrow < 0:
         return None
     body = _skip_space(masked, arrow + 2)
-    if body >= statement_end or masked[body] != "{":
-        raise ValueError("expression arrow body is unsupported")
-    if body not in pairs:
-        raise ValueError("unbalanced arrow body")
+    if body >= statement_end or masked[body] != "{" or body not in pairs:
+        return None
     closing = pairs[body]
     end = closing + 1
     if end < len(masked) and masked[end] == ";":
         end += 1
     next_index = _skip_space(masked, end)
     if next_index < statement_end and masked[next_index] == ",":
-        raise ValueError("multiple declarators are unsupported")
+        return None
     return body + 1, closing, end
 
 
@@ -226,8 +261,6 @@ def _js_symbols(text: str, relative_path: str, focus: tuple[str, ...]) -> list[S
     if "\u2028" in text or "\u2029" in text:
         raise ValueError("JavaScript line separators require full text")
     masked = _mask_js(text)
-    if Path(relative_path).suffix.lower() in {".jsx", ".tsx"} and _has_jsx(masked):
-        raise ValueError("JSX requires full text")
     pairs, depths = _delimiter_info(masked)
 
     def scan(
@@ -261,6 +294,10 @@ def _js_symbols(text: str, relative_path: str, focus: tuple[str, ...]) -> list[S
                     index = _import_export_end(masked, index, relative_depths)
                     continue
 
+            if relative_depths[index] == 0 and masked[index] in "([{" and index in pairs:
+                index = min(pairs[index] + 1, end)
+                continue
+
             match = _DECL_RE.match(masked, index)
             method_match = None
             method = False
@@ -270,31 +307,56 @@ def _js_symbols(text: str, relative_path: str, focus: tuple[str, ...]) -> list[S
                     method = True
                     match = method_match
             if match is None:
-                if is_export:
-                    raise ValueError("unsupported export")
-                statement_end = _statement_end(masked, index, relative_depths)
-                if _contains_declaration_keyword(masked, index, statement_end):
-                    raise ValueError("unsupported JavaScript/TypeScript structure")
-                index = max(statement_end, index + 1)
+                index += 1
                 continue
 
             kind = match.group("kind") if not method else "method"
-            if kind in {"interface", "type"}:
-                index = _statement_end(masked, index, relative_depths)
+            prefix = match.group("prefix") or ""
+            if (
+                kind in {"interface", "type"}
+                or "declare" in prefix
+                or relative_path.lower().endswith(".d.ts")
+            ):
+                index = max(
+                    _outline_statement_end(
+                        masked, relative_depths, index, match.end(), kind
+                    ),
+                    index + 1,
+                )
                 continue
             if kind in {"const", "let", "var"}:
-                parsed_arrow = _js_arrow(masked, match, pairs, relative_depths)
+                try:
+                    parsed_arrow = _js_arrow(masked, match, pairs, relative_depths)
+                except (ValueError, SyntaxError, TypeError):
+                    parsed_arrow = None
                 if parsed_arrow is None:
-                    index = _outline_statement_end(
-                        masked, relative_depths, index, match.end(), "variable"
+                    index = max(
+                        _outline_statement_end(
+                            masked, relative_depths, index, match.end(), "variable"
+                        ),
+                        index + 1,
                     )
                     continue
                 body_start, body_end, symbol_end = parsed_arrow
                 short_name = _declaration_name(text, match, kind)
             else:
-                parsed = _js_callable(masked, match, kind, pairs, relative_depths)
+                try:
+                    parsed = _js_callable(
+                        masked, match, kind, pairs, relative_depths, end
+                    )
+                except (ValueError, SyntaxError, TypeError):
+                    parsed = None
                 if parsed is None:
-                    index = _statement_end(masked, index, relative_depths)
+                    index = max(
+                        _outline_statement_end(
+                            masked,
+                            relative_depths,
+                            index,
+                            match.end(),
+                            "function" if kind == "method" else kind,
+                        ),
+                        index + 1,
+                    )
                     continue
                 body_start, body_end, symbol_end = parsed
                 short_name = (
