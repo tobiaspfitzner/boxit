@@ -63,9 +63,9 @@ Schematisches Beispiel (verkürzt):
 
 | Typ | v0.2-Verhalten |
 |---|---|
-| Code und Text | Volltext aufnehmen, XML-escapen. |
-| JSON | Schema/Struktur und je nach Modus vollständige Daten, nur Schema oder deterministische Stichprobe. |
-| CSV | Header, Spaltentypen und Zeilenanzahl; dieselben drei Datenmodi. |
+| Code und Text | Volltext aufnehmen, XML-escapen. TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`) verwendet `text/typescript`. |
+| JSON | Schema/Struktur und je nach Modus vollständige Daten, nur Schema oder deterministische Stichprobe. Ist der komprimierte Output >= Originaltext, erfolgt ein Full-Text-Fallback mit `action="included"`. |
+| CSV | Header, Spaltentypen und Zeilenanzahl; dieselben drei Datenmodi und derselbe Full-Text-Fallback wie bei JSON. |
 | Jupyter (`.ipynb`) | Zellquellen und sinnvolle Metadaten erhalten; `outputs`, `execution_count` und `attachments` entfernen. |
 | PDF | Text mit `pypdf`; bei Fehlern Warnung und gekennzeichneter Platzhalter. |
 | XLSX (`.xlsx`) | Sheets mit `openpyxl`; je Sheet Schema, Stichprobe oder vollständige Tabellenzeilen nach `data_mode`. |
@@ -78,7 +78,7 @@ Parserfehler neuer Formate werden wie PDF-Fehler als Warnung und `<placeholder>`
 
 ## 5. Excludes und Robustheit
 
-- Standard-`skipped`: `uv.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock`, `node_modules`, `dist`, `build`, `.pytest_cache`, `.git`, `.venv`, `__pycache__`, `.DS_Store` und die Legacy-Pfade `.bundle`/`bundle.txt`.
+- Standard-`skipped`: `uv.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock`, `*.min.js`, `*.min.css`, `vendor/`, `node_modules`, `dist`, `build`, `.pytest_cache`, `.git`, `.venv`, `__pycache__`, `.DS_Store` und die Legacy-Pfade `.bundle`/`bundle.txt`.
 - Projekt-.gitignore wird mit `pathspec` ausgewertet, einschließlich Negation. `--no-gitignore` schaltet nur diesen Layer ab.
 - Config-`exclude`-Muster werden zusätzlich angewendet. Secrets, Symlinks und die Zieldatei haben immer Vorrang.
 - `_array_item_schema()` untersucht maximal 100 Array-Elemente rekursiv. Größere Arrays setzen `schema_truncated=true` und `items_inspected`; deterministische `one_of`-Varianten bleiben erhalten.
@@ -98,6 +98,7 @@ Parserfehler neuer Formate werden wie PDF-Fehler als Warnung und `<placeholder>`
 6. Manifest enthält Zeilenumbrüche nach Einträgen sowie `est_tokens`/`est_tokens_original`; Terminal zeigt Gesamtsummen.
 7. Große JSON-Arrays werden auf 100 rekursiv untersuchte Elemente begrenzt und als gekürzt markiert.
 8. `uv run python -m unittest discover -s tests -v` und der Syntaxcheck sind erfolgreich.
+9. Kleine JSON/CSV-Fallbacks, Minified-/Vendor-Excludes und TypeScript-MIME-Typen sind durch Regressionstests abgedeckt.
 
 ## 7. CI und Release
 

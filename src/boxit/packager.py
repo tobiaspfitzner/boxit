@@ -33,6 +33,7 @@ _SKIP_DIR_NAMES = {
     "dist",
     "build",
     ".bundle",
+    "vendor",
 }
 _SKIP_FILE_NAMES = {
     ".DS_Store",
@@ -44,6 +45,7 @@ _SKIP_FILE_NAMES = {
     "bundle.txt",
 }
 _SKIP_NAMES = _SKIP_DIR_NAMES | _SKIP_FILE_NAMES
+_FULL_FALLBACK_REASON = "fallback to full: processed output larger than or equal to original"
 
 _SECRET_NAMES = {
     ".env",
@@ -239,7 +241,7 @@ def _collect_files(
                         reason="symlink directory not followed",
                     )
                 )
-            elif name in _SKIP_NAMES:
+            elif _is_hard_excluded_name(name):
                 relative = path.relative_to(source).as_posix()
                 warnings.append(f"{relative}/: skipped generated/VCS directory")
                 results.append(
@@ -282,7 +284,7 @@ def _collect_files(
                     )
                 )
                 continue
-            if name in _SKIP_NAMES:
+            if _is_hard_excluded_name(name):
                 warnings.append(f"{relative}: skipped generated file")
                 results.append(
                     FileResult(
@@ -443,6 +445,8 @@ def _process_file(
 
 def _media_type(path: Path) -> str:
     suffix = path.suffix.lower()
+    if suffix in {".ts", ".tsx", ".mts", ".cts"}:
+        return "text/typescript"
     if suffix == ".ipynb":
         return "application/x-ipynb+json"
     if suffix == ".json":
@@ -484,6 +488,10 @@ def _tokens(chars: int) -> int:
     return (chars + 3) // 4
 
 
+def _is_hard_excluded_name(name: str) -> bool:
+    return name in _SKIP_NAMES or name.lower().endswith((".min.js", ".min.css"))
+
+
 def _ensure_output_allowed(output_path: Path, source_path: Path) -> None:
     if output_path.name == "bundle.txt":
         raise ValueError("legacy bundle.txt must not be used as output")
@@ -491,7 +499,9 @@ def _ensure_output_allowed(output_path: Path, source_path: Path) -> None:
         relative = output_path.relative_to(source_path)
     except ValueError:
         relative = None
-    if relative is not None and any(part in _SKIP_NAMES for part in relative.parts):
+    if relative is not None and any(
+        _is_hard_excluded_name(part) for part in relative.parts
+    ):
         raise ValueError("output must not be in a hard-excluded path")
     if output_path == source_path / ".boxit" / "config.toml":
         raise ValueError("output must not overwrite the project config")
@@ -583,15 +593,15 @@ def _json_content(
     sample_size: int,
     warnings: list[str],
 ) -> tuple[str, str, str | None, int]:
+    original_text = _read_text(path)
     if data_mode == "full":
-        text = _read_text(path)
-        return "included", text, None, len(text)
-    text = _read_text(path, "utf-8-sig")
+        return "included", original_text, None, len(original_text)
+    text = original_text.removeprefix("\ufeff")
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
         warnings.append(f"{relative}: invalid JSON; included as text")
-        return "included", text, "invalid JSON; included as text", len(text)
+        return "included", original_text, "invalid JSON; included as text", len(original_text)
 
     schema = _infer_json_schema(data)
     if data_mode == "schema":
@@ -608,7 +618,10 @@ def _json_content(
         }
         action = "sampled"
         reason = f"JSON schema+sample (sample_size={sample_size})"
-    return action, json.dumps(payload, ensure_ascii=False, indent=2), reason, len(text)
+    processed = json.dumps(payload, ensure_ascii=False, indent=2)
+    if len(processed) >= len(original_text):
+        return "included", original_text, _FULL_FALLBACK_REASON, len(original_text)
+    return action, processed, reason, len(original_text)
 
 
 def _infer_json_schema(value: object) -> dict[str, object]:
@@ -703,9 +716,13 @@ def _csv_content(
             for index, name in enumerate(next(reader, []))
         ]
         payload = table_payload(header, reader, data_mode, sample_size)
+    processed = json.dumps(payload, ensure_ascii=False)
+    if len(processed) >= original_chars:
+        original_text = _read_text(path)
+        return "included", original_text, _FULL_FALLBACK_REASON, len(original_text)
     return (
         table_action(data_mode),
-        json.dumps(payload, ensure_ascii=False),
+        processed,
         table_reason("CSV", data_mode, sample_size),
         original_chars,
     )

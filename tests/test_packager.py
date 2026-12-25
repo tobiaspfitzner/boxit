@@ -9,7 +9,7 @@ from xml.etree import ElementTree as ET
 
 from pypdf import PdfWriter
 
-from boxit.packager import pack_project
+from boxit.packager import _infer_json_schema, pack_project
 
 
 class PackagerTests(unittest.TestCase):
@@ -50,9 +50,15 @@ class PackagerTests(unittest.TestCase):
         self.write("hello.py", 'print("<hi> & bye")')
         self.write(
             "data.json",
-            json.dumps([{"name": "a", "value": 1}, {"name": "b", "value": 2}]),
+            json.dumps([
+                {"name": "a", "value": 1, "padding": "x" * 500},
+                {"name": "b", "value": 2, "padding": "y" * 500},
+            ]),
         )
-        self.write("data.csv", "name,value\nalice,1\nbob,2\n")
+        self.write(
+            "data.csv",
+            "name,value\nalice," + "x" * 500 + "\nbob," + "y" * 500 + "\n",
+        )
         notebook = {
             "cells": [
                 {
@@ -99,8 +105,11 @@ class PackagerTests(unittest.TestCase):
             self.assertNotIn(key, cell)
 
     def test_json_and_csv_data_modes(self) -> None:
-        json_text = '[{"a": 1}, {"a": 2}]'
-        csv_text = "a,b\n1,x\n2,y\n"
+        json_text = json.dumps([
+            {"a": 1, "padding": "x" * 500},
+            {"a": 2, "padding": "y" * 500},
+        ])
+        csv_text = "a,b\n1," + "x" * 500 + "\n2," + "y" * 500 + "\n"
         self.write("data.json", json_text)
         self.write("data.csv", csv_text)
 
@@ -138,12 +147,8 @@ class PackagerTests(unittest.TestCase):
         self.assertEqual(self.content("data.csv"), "\ufeffa,b\r\n1,x\r\n")
 
     def test_json_array_schema_covers_different_items(self) -> None:
-        self.write("heterogeneous.json", '[{"a": 1}, {"b": 2}]')
-
-        pack_project(self.source, self.output, data_mode="schema")
-
-        payload = json.loads(self.content("heterogeneous.json") or "")
-        item_schema = payload["schema"]["items"]
+        schema = _infer_json_schema([{"a": 1}, {"b": 2}])
+        item_schema = schema["items"]
         self.assertIn("one_of", item_schema)
         properties = {
             key
@@ -154,13 +159,13 @@ class PackagerTests(unittest.TestCase):
 
     def test_large_csv_field_is_not_rejected(self) -> None:
         value = "x" * 140000
-        self.write("large.csv", f"a,b\n{value},y\n")
+        self.write("large.csv", f"a,b\nsmall,y\n{value},y\n")
 
         pack_project(self.source, self.output, sample_size=1)
 
         payload = json.loads(self.content("large.csv") or "")
-        self.assertEqual(payload["total_rows"], 1)
-        self.assertEqual(payload["sample"]["rows"][0][0], value)
+        self.assertEqual(payload["total_rows"], 2)
+        self.assertEqual(payload["sample"]["rows"][0], ["small", "y"])
 
     @patch("boxit.packager.PdfReader")
     def test_pdf_text_is_extracted(self, reader: Mock) -> None:

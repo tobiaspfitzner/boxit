@@ -7,7 +7,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from boxit.config import load_config
-from boxit.packager import PackStats, pack_project
+from boxit.packager import PackStats, _infer_json_schema, pack_project
 
 
 class V02Tests(unittest.TestCase):
@@ -130,12 +130,7 @@ class V02Tests(unittest.TestCase):
 
     def test_array_schema_is_capped(self) -> None:
         values = [{f"key_{index}": index} for index in range(101)]
-        self.write("large.json", json.dumps(values))
-
-        pack_project(self.source, self.output, data_mode="schema")
-
-        payload = json.loads(self.content("large.json") or "")
-        schema = payload["schema"]
+        schema = _infer_json_schema(values)
         self.assertEqual(schema["length"], 101)
         self.assertTrue(schema["schema_truncated"])
         self.assertEqual(schema["items_inspected"], 100)
@@ -179,16 +174,10 @@ class V02Tests(unittest.TestCase):
         self.assertEqual(self.content("cr.txt"), "a\rb")
 
     def test_array_schema_boundary_and_nested_truncation(self) -> None:
-        exact_output = self.base / "exact.txt"
-        self.write("exact.json", json.dumps([{"a": i} for i in range(100)]))
-        pack_project(self.source, exact_output, data_mode="schema")
-        exact_schema = json.loads(self.content("exact.json", exact_output) or "")["schema"]
+        exact_schema = _infer_json_schema([{"a": i} for i in range(100)])
         self.assertNotIn("schema_truncated", exact_schema)
 
-        nested_output = self.base / "nested.txt"
-        self.write("nested.json", json.dumps([[{"key": i} for i in range(101)]]))
-        pack_project(self.source, nested_output, data_mode="schema")
-        nested_schema = json.loads(self.content("nested.json", nested_output) or "")["schema"]
+        nested_schema = _infer_json_schema([[{"key": i} for i in range(101)]])
         self.assertTrue(nested_schema["items"]["schema_truncated"])
         self.assertEqual(nested_schema["items"]["items_inspected"], 100)
 

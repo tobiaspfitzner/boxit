@@ -45,7 +45,13 @@ class CliTests(unittest.TestCase):
         self.fail(f"file not found: {path}")
 
     def test_no_arguments_uses_current_folder_and_config(self) -> None:
-        self.write("data.json", '[{"a": 1}, {"a": 2}]')
+        self.write(
+            "data.json",
+            json.dumps([
+                {"a": 1, "padding": "x" * 500},
+                {"a": 2, "padding": "y" * 500},
+            ]),
+        )
         self.write(
             ".boxit/config.toml",
             '[pack]\noutput = "custom.txt"\ndata_mode = "schema"\nsample_size = 1\n',
