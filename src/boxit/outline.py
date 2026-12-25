@@ -216,44 +216,38 @@ def _is_declaration_start(text: str, index: int) -> bool:
     return _DECL_RE.match(text, index) is not None
 
 
-def _skip_masked_string(text: str, index: int) -> int:
-    quote = text[index]
-    index += 1
-    while index < len(text) and text[index] != quote:
-        index += 1
-    return min(index + 1, len(text))
-
-
 def _outline_import_export_end(text: str, depths: list[int], start: int) -> int:
+    state = _OutlineScanState(text, start)
+    lookahead = _OutlineLookahead(text)
     index = start
     module_string = False
     export_list_closed = False
     is_export = _keyword_at(text, start, "export")
     while index < len(text):
+        state.advance(index)
         if depths[index] == 0 and text[index] == ";":
             return index + 1
         if depths[index] == 0 and text[index] in "'\"":
             module_string = True
-            index = _skip_masked_string(text, index)
-            continue
         if is_export and text[index] == "}" and depths[index] == 1:
             export_list_closed = True
         if depths[index] == 0 and text[index] in "\r\n\u2028\u2029":
-            next_index = _skip_space(text, index + 1)
-            next_word = _word_at(text, next_index)
-            previous_word = _previous_word(text, start, index)
+            next_index = state.next_significant(index)
+            next_word, next_call, next_declaration = lookahead.at(next_index)
+            previous_word = state.previous_word()
+            previous_followed_call = next_index < len(text) and text[next_index] == "("
             if (
                 next_word in _CLAUSE_WORDS | {"default"}
-                and not _followed_by_call(text, next_index)
+                and not next_call
             ) or (
                 previous_word in _CLAUSE_WORDS | {"default"}
-                and not _previous_word_followed_by_call(text, start, index)
+                and not previous_followed_call
             ):
                 index += 1
                 continue
             if module_string or export_list_closed:
                 return index
-            if _is_declaration_start(text, next_index):
+            if next_declaration:
                 return index
         index += 1
     return len(text)
@@ -265,23 +259,6 @@ _WORD_RE = re.compile(r"[A-Za-z_$][\w$]*")
 def _word_at(text: str, index: int) -> str:
     match = _WORD_RE.match(text, index)
     return match.group(0) if match else ""
-
-
-def _previous_significant(text: str, start: int, end: int) -> str:
-    index = end - 1
-    while index >= start and text[index].isspace():
-        index -= 1
-    return text[index] if index >= start else ""
-
-
-def _previous_word(text: str, start: int, end: int) -> str:
-    index = end - 1
-    while index >= start and text[index].isspace():
-        index -= 1
-    word_end = index + 1
-    while index >= start and (text[index].isalnum() or text[index] in "_$"):
-        index -= 1
-    return text[index + 1 : word_end] if word_end > index + 1 else ""
 
 
 _BINARY_WORDS = {"extends", "implements", "instanceof", "in", "of"}
@@ -296,17 +273,70 @@ def _followed_by_call(text: str, index: int) -> bool:
     return end < len(text) and text[end] == "("
 
 
-def _previous_word_followed_by_call(text: str, start: int, end: int) -> bool:
-    index = end - 1
-    while index >= start and text[index].isspace():
-        index -= 1
-    word_end = index + 1
-    while index >= start and (text[index].isalnum() or text[index] in "_$"):
-        index -= 1
-    if word_end <= index + 1:
-        return False
-    following = _skip_space(text, word_end)
-    return following < len(text) and text[following] == "("
+class _OutlineScanState:
+    __slots__ = ("text", "start", "last_index", "word_start", "next_index", "word_cache", "word_valid")
+
+    def __init__(self, text: str, start: int):
+        self.text = text
+        self.start = start
+        self.last_index = -1
+        self.word_start = -1
+        self.next_index = start
+        self.word_cache = ""
+        self.word_valid = False
+
+    def advance(self, index: int) -> None:
+        char = self.text[index]
+        if char.isspace():
+            return
+        self.word_valid = False
+        self.last_index = index
+        if char.isalnum() or char in "_$":
+            previous = self.text[index - 1] if index > self.start else ""
+            if not previous or not (previous.isalnum() or previous in "_$"):
+                self.word_start = index
+        else:
+            self.word_start = -1
+
+    def previous_char(self) -> str:
+        return self.text[self.last_index] if self.last_index >= self.start else ""
+
+    def previous_word(self) -> str:
+        if self.word_valid:
+            return self.word_cache
+        self.word_cache = ""
+        if self.last_index >= self.start and self.word_start >= 0:
+            char = self.text[self.last_index]
+            if char.isalnum() or char in "_$":
+                self.word_cache = self.text[self.word_start : self.last_index + 1]
+        self.word_valid = True
+        return self.word_cache
+
+    def next_significant(self, index: int) -> int:
+        if self.next_index <= index:
+            self.next_index = index + 1
+        while self.next_index < len(self.text) and self.text[self.next_index].isspace():
+            self.next_index += 1
+        return self.next_index
+
+
+class _OutlineLookahead:
+    __slots__ = ("text", "index", "word", "call", "declaration")
+
+    def __init__(self, text: str):
+        self.text = text
+        self.index = -1
+        self.word = ""
+        self.call = False
+        self.declaration = False
+
+    def at(self, index: int) -> tuple[str, bool, bool]:
+        if index != self.index:
+            self.index = index
+            self.word = _word_at(self.text, index)
+            self.call = self.word in _CLAUSE_WORDS | {"default"} and _followed_by_call(self.text, index)
+            self.declaration = _is_declaration_start(self.text, index)
+        return self.word, self.call, self.declaration
 
 
 _HEADER_WORDS = {
@@ -332,16 +362,17 @@ _HEADER_WORDS = {
 
 def _newline_continues(
     text: str,
-    start: int,
-    index: int,
     next_index: int,
     declaration_kind: str | None,
+    previous: str,
+    previous_word: str,
+    next_word: str,
+    next_followed_by_call: bool,
 ) -> bool:
-    previous = _previous_significant(text, start, index)
     following = text[next_index] if next_index < len(text) else ""
-    if previous in "=([{,?:;+-*/%&|!~<>":
+    if previous and previous in "=([{,?:;+-*/%&|!~<>":
         return True
-    if following in "+-" and next_index + 1 < len(text) and text[next_index + 1] == following:
+    if following and following in "+-" and next_index + 1 < len(text) and text[next_index + 1] == following:
         return False
     if following == "!" and next_index + 1 < len(text) and text[next_index + 1] == "=":
         return True
@@ -349,13 +380,11 @@ def _newline_continues(
         return True
     if following == "{" and declaration_kind in {"class", "interface", "function"}:
         return True
-    previous_word = _previous_word(text, start, index)
     if previous_word in _HEADER_WORDS | {"return", "throw", "case", "else", "do", "in", "of", "yield", "await"}:
         return True
-    next_word = _word_at(text, next_index)
     if next_word in _BINARY_WORDS:
         return True
-    return next_word == "as" and not _followed_by_call(text, next_index)
+    return next_word == "as" and not next_followed_by_call
 
 
 def _outline_statement_end(
@@ -365,19 +394,31 @@ def _outline_statement_end(
     header_end: int | None = None,
     declaration_kind: str | None = None,
 ) -> int:
+    state = _OutlineScanState(text, start)
+    lookahead = _OutlineLookahead(text)
     index = start
     while index < len(text):
+        state.advance(index)
         if depths[index] == 0 and text[index] == ";":
             return index + 1
         if depths[index] == 0 and text[index] in "\r\n\u2028\u2029":
-            next_index = _skip_space(text, index + 1)
-            previous_word = _previous_word(text, start, index)
+            previous_word = state.previous_word()
             if (header_end is not None and index < header_end) or previous_word in _HEADER_WORDS:
                 index += 1
                 continue
-            if _is_declaration_start(text, next_index):
+            next_index = state.next_significant(index)
+            next_word, next_call, next_declaration = lookahead.at(next_index)
+            if next_declaration:
                 return index
-            if _newline_continues(text, start, index, next_index, declaration_kind):
+            if _newline_continues(
+                text,
+                next_index,
+                declaration_kind,
+                state.previous_char(),
+                previous_word,
+                next_word,
+                next_call,
+            ):
                 index += 1
                 continue
             return index

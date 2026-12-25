@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
+from time import perf_counter
 
 from boxit.outline import outline_content
 
@@ -15,6 +16,44 @@ class JSOutlineRegressionTests(unittest.TestCase):
         for text in forbidden:
             self.assertNotIn(text, content)
         return content
+
+    def test_large_masked_literals_are_linear_and_keep_following_declarations(self) -> None:
+        lines = "\n".join("x" * 70 for _ in range(3000))
+        sources = {
+            "template": "export const BIG_CSS = `\n" + lines + "\n`;\nexport function after() { return 1; }\n",
+            "comment": "export const BIG_CSS = 1 /*\n" + lines + "\n*/ + 2;\nexport function after() { return 1; }\n",
+        }
+        for kind, source in sources.items():
+            with self.subTest(kind=kind):
+                started = perf_counter()
+                action, content, reason = outline_content(Path(f"large-{kind}.js"), source)
+                elapsed = perf_counter() - started
+                self.assertEqual(action, "outline", reason)
+                self.assertIn("export const BIG_CSS = ...;", content)
+                self.assertIn("export function after() { ... }", content)
+                self.assertNotIn(lines[:100], content)
+                self.assertLess(elapsed, 0.5, f"{kind} outline took {elapsed:.3f}s")
+
+    def test_block_comment_newlines_do_not_end_export_statement(self) -> None:
+        sources = [
+            'export { foo /*\n comment\n*/, bar } from "./x";\nexport function after() { return 1; }\n',
+            'export { foo } /*\n comment\n*/;\nexport function after() { return 1; }\n',
+        ]
+        for source in sources:
+            with self.subTest(source=source):
+                self.assert_outline(
+                    "export-comment.js",
+                    source,
+                    required=("export { foo", "export function after() { ... }"),
+                )
+
+    def test_newline_after_keyword_keeps_declaration(self) -> None:
+        source = 'const\nfoo = () => 1;\nexport function after() { return 1; }\n'
+        self.assert_outline(
+            "first-word.js",
+            source,
+            required=("const\nfoo = () => ...;", "export function after() { ... }"),
+        )
 
     def test_shebang_is_preserved(self) -> None:
         source = '#!/usr/bin/env "node" [x] { weird }\nexport function fun() {\n  console.log("body");\n}\n'

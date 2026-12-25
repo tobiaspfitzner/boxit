@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 _LINE_TERMINATORS = "\r\n\u2028\u2029"
+# Masked newlines stay whitespace for tokenization, but never become ASI breaks.
+_MASKED_LINE_BREAK = "\x0b"
 _CONTROL_WORDS = {"if", "for", "while", "switch", "catch", "with"}
 _REGEX_PREFIX_WORDS = {
     "return",
@@ -52,8 +54,7 @@ _OPERATOR_TOKENS = {
 
 def _blank(masked: list[str], start: int, end: int) -> None:
     for index in range(start, end):
-        if masked[index] not in _LINE_TERMINATORS:
-            masked[index] = " "
+        masked[index] = _MASKED_LINE_BREAK if masked[index] in _LINE_TERMINATORS else " "
 
 
 def _mask_quoted(text: str, masked: list[str], start: int, blank: bool) -> int:
