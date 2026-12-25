@@ -4,6 +4,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from .budget import parse_budget, parse_focus
 from .packager import (
     CODE_MODES,
     DATA_MODES,
@@ -25,6 +26,8 @@ class PackConfig:
     overwrite: str = DEFAULT_OVERWRITE
     exclude: tuple[str, ...] = ()
     code_mode: str = DEFAULT_CODE_MODE
+    budget: int | None = None
+    focus: tuple[str, ...] = ()
 
 
 def load_config(project_root: Path) -> PackConfig:
@@ -52,6 +55,8 @@ def load_config(project_root: Path) -> PackConfig:
         "overwrite",
         "exclude",
         "code_mode",
+        "budget",
+        "focus",
     }
     if unknown:
         raise ValueError(f"unknown [pack] config keys: {', '.join(sorted(unknown))}")
@@ -70,6 +75,8 @@ def load_config(project_root: Path) -> PackConfig:
     code_mode = pack.get("code_mode", DEFAULT_CODE_MODE)
     if not isinstance(code_mode, str) or code_mode not in CODE_MODES:
         raise ValueError(f"invalid code_mode: {code_mode}")
+    budget = parse_budget(pack.get("budget"))
+    focus = parse_focus(pack.get("focus", []))
 
     return PackConfig(
         output=output,
@@ -78,6 +85,8 @@ def load_config(project_root: Path) -> PackConfig:
         overwrite=overwrite,
         exclude=exclude,
         code_mode=code_mode,
+        budget=budget,
+        focus=focus,
     )
 
 

@@ -5,6 +5,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from .budget import parse_budget, parse_focus
 from .config import load_config
 from .packager import CODE_MODES, DATA_MODES, PackStats, pack_project
 
@@ -70,6 +71,18 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="code outline handling (default: project config or full)",
     )
+    parser.add_argument(
+        "--budget",
+        type=parse_budget,
+        default=None,
+        help="target maximum estimated tokens (for example 120k or 150000)",
+    )
+    parser.add_argument(
+        "--focus",
+        type=parse_focus,
+        default=None,
+        help="comma-separated case-insensitive path priorities",
+    )
     return parser
 
 
@@ -98,6 +111,8 @@ def _run_pack(
     use_gitignore: bool = True,
     report: bool = False,
     code_mode: str | None = None,
+    budget: int | None = None,
+    focus: tuple[str, ...] | None = None,
 ) -> int:
     try:
         source_path = (source or Path.cwd()).expanduser()
@@ -119,6 +134,8 @@ def _run_pack(
             exclude=config.exclude,
             stats=stats,
             code_mode=config.code_mode if code_mode is None else code_mode,
+            budget=config.budget if budget is None else budget,
+            focus=config.focus if focus is None else focus,
         )
     except (OSError, ValueError) as exc:
         print(f"boxit: error: {exc}", file=sys.stderr)
@@ -141,6 +158,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         use_gitignore=not args.no_gitignore,
         report=args.report,
         code_mode=args.code_mode,
+        budget=args.budget,
+        focus=args.focus,
     )
 
 

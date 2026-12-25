@@ -12,13 +12,16 @@ Nicht Teil des MVP: Uploads, API-Aufrufe, Base64-Binärpayloads und lokale LLM-Z
 
 ```text
 boxit
-boxit pack [<quelle>] [-o <ziel.txt>] [--data-mode full|schema|schema+sample] [--sample-size N] [--no-gitignore] [--report] [--code-mode full|outline]
+boxit pack [<quelle>] [-o <ziel.txt>] [--data-mode full|schema|schema+sample] [--sample-size N] [--no-gitignore] [--report] [--code-mode full|outline] [--budget N] [--focus BEGRIFFE]
 ```
 
 - Ohne Argumente packt `boxit` den aktuellen Ordner und schreibt standardmäßig `./boxit.txt` dorthin.
 - `boxit pack` akzeptiert dieselben Defaults. Explizite CLI-Optionen haben Vorrang vor der Projekt-Config.
 - `--no-gitignore` deaktiviert nur die projektlocale `.gitignore`; harte Excludes bleiben aktiv.
 - `--code-mode full|outline` steuert Source-Outlines; Default `full`, explizite CLI-Option hat Vorrang vor `[pack] code_mode`. Multiline Import-/Export-Anweisungen werden als unsupported behandelt und auf den Originaltext zurückfallen.
+- `--budget` akzeptiert ganze Zahlen oder Strings mit optionalem `k`/`K` (Faktor 1000), z. B. `120k` oder `150000`; `0` ist ein expliziter Budgetwert. `--focus` nimmt komma-getrennte Begriffe oder Listen und matcht case-insensitive Teilstrings im relativen POSIX-Pfad. Explizite CLI-Werte haben Vorrang vor der Config.
+- Budget-Stufen nach Determinismus: fokussierte und Core-Dateien bleiben full; Stufe 1: `test/`, `tests/`, `examples/`, `fixtures/` von full auf outline oder metadata, Stufe 2 übrige nicht-fokussierte Code-Dateien von full auf outline, Stufe 3 übrige nicht-fokussierte Nicht-Core-Dateien auf metadata mit `reason="budget limit"`, jeweils größte zuerst. Ist das Budget danach weiterhin nicht erreichbar, wird eine Warnung ausgegeben.
+- Ohne Budget, aber mit Focus bleiben fokussierte und Core-Dateien full; nicht-fokussierte outline-fähige Code-Dateien werden auf outline gesetzt.
 - `--report` zeigt nach der Token-Zeile die Top 5 inhaltshaltiger Dateien nach `est_tokens`. Der Report erscheint auch automatisch bei strikt mehr als 50.000 verarbeiteten Gesamt-Tokens. Bei strikt mehr als 150.000 verarbeiteten Tokens wird eine Warnung über mögliche Kontextfenster-Überschreitung auf stderr ausgegeben.
 - Projektspezifische Defaults stehen in `.boxit/config.toml`:
 
@@ -27,6 +30,8 @@ boxit pack [<quelle>] [-o <ziel.txt>] [--data-mode full|schema|schema+sample] [-
 output = "boxit.txt"
 data_mode = "schema+sample"
 code_mode = "full"
+budget = "120k"
+focus = ["export", "chart"]
 sample_size = 100
 overwrite = "previous" # oder "error"
 exclude = ["temporary/", "*.log"]
@@ -59,7 +64,7 @@ Schematisches Beispiel (verkürzt):
 - `<manifest>` enthält pro Datei `path`, `media_type`, `size`, `sha256`, `action`, optional `reason`, `est_tokens` und `est_tokens_original`. Erfolgreiche Source-Outlines verwenden `action="outline"` und einen deterministic reason; Fallbacks verwenden `action="included"`.
 - `est_tokens` schätzt den finalen verarbeiteten Content; `est_tokens_original` schätzt den Originalinhalt. Beide verwenden grob `Zeichen / 4`, aufgerundet.
 - Für Textdateien zählen Originalzeichen; für Binärdateien dient die Originalbytegröße als grobe Proxy-Schätzung. Secrets und übersprungene Dateien haben keinen Originalwert.
-- `<file>`-Elemente enthalten `<content>`, `<metadata>` für Binärdateien oder einen gekennzeichneten `<placeholder>` für Ausschlüsse und Fehler.
+- `<file>`-Elemente enthalten `<content>`, `<metadata>` für Binärdateien oder einen gekennzeichneten `<placeholder>` für Ausschlüsse und Fehler. Budget-Downgrades zu metadata verwenden `reason="budget limit"`.
 - Der Terminal-Output am Ende zeigt die Summen für verarbeitete und originale Tokens.
 
 ## 4. Dateitypen und Verarbeitung
@@ -105,6 +110,7 @@ Parserfehler neuer Formate werden wie PDF-Fehler als Warnung und `<placeholder>`
 9. Kleine JSON/CSV-Fallbacks, Minified-/Vendor-Excludes und TypeScript-MIME-Typen sind durch Regressionstests abgedeckt.
 10. Token-Report, 50k-/150k-Schwellen, Warnung, neue Cache-/Build-Excludes und `*.map` sind durch Regressionstests abgedeckt.
 11. Python-/JS-TS-Outlines, Config-/CLI-Override, Parse-Fallback und unveränderte JSON/CSV-Verhalten sind durch Regressionstests abgedeckt.
+12. Budget-Compliance, Fokuspriorität, k-Suffix-Parsing, unerreichbares Mini-Budget und Focus ohne Budget sind durch Regressionstests abgedeckt.
 
 ## 7. CI und Release
 

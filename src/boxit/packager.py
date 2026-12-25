@@ -16,6 +16,13 @@ from xml.etree import ElementTree as ET
 import pathspec
 from pypdf import PdfReader
 
+from .budget import (
+    is_core_file,
+    is_outline_capable,
+    matches_focus,
+    parse_budget,
+    parse_focus,
+)
 from .formats import docx_content, parquet_content, xlsx_content
 from .outline import outline_content
 from .tables import table_action, table_payload, table_reason
@@ -183,6 +190,8 @@ def pack_project(
     exclude: Iterable[str] = (),
     stats: PackStats | None = None,
     code_mode: str = DEFAULT_CODE_MODE,
+    budget: int | str | None = None,
+    focus: Iterable[str] | str | None = None,
 ) -> list[str]:
     """Pack *source* into *output* and return human-readable warnings."""
     if data_mode not in DATA_MODES:
@@ -196,6 +205,8 @@ def pack_project(
     if isinstance(exclude, (str, bytes)):
         raise ValueError("exclude must be an iterable of patterns")
     exclude_patterns = tuple(exclude)
+    budget = parse_budget(budget)
+    focus = parse_focus(focus)
 
     source_path = Path(source).expanduser()
     output_path = Path(output).expanduser()
@@ -222,8 +233,12 @@ def pack_project(
         use_gitignore,
         exclude_patterns,
         code_mode,
+        budget,
+        focus,
     )
     results.sort(key=lambda result: result.path)
+    if budget is not None:
+        results, warnings = _apply_budget(results, warnings, budget, focus)
     _write_xml(_build_xml(results), output_path)
     if stats is not None:
         stats.est_tokens = sum(result.est_tokens for result in results)
@@ -240,6 +255,109 @@ def pack_project(
     return warnings
 
 
+def _apply_budget(
+    results: list[FileResult],
+    warnings: list[str],
+    budget: int,
+    focus: tuple[str, ...],
+) -> tuple[list[FileResult], list[str]]:
+    def protected(result: FileResult) -> bool:
+        return is_core_file(result.path) or matches_focus(result.path, focus)
+
+    def total_tokens() -> int:
+        return sum(result.est_tokens for result in results if result.content is not None)
+
+    def can_outline(result: FileResult) -> bool:
+        return (
+            result.content is not None
+            and result.est_tokens > 0
+            and result.action == "included"
+            and is_outline_capable(result.path)
+            and not protected(result)
+        )
+
+    def downgrade_outline(result: FileResult) -> bool:
+        outline = outline_content(Path(result.path), result.content)
+        if outline is None:
+            return False
+        action, content, reason = outline
+        if action != "outline" or len(content) >= len(result.content):
+            return False
+        result.content = content
+        result.action = "outline"
+        result.reason = reason or "budget outline"
+        result.est_tokens = _tokens(len(content))
+        return True
+
+    def to_metadata(result: FileResult) -> None:
+        result.content = None
+        result.action = "metadata"
+        result.reason = "budget limit"
+        result.est_tokens = 0
+
+    current_total = total_tokens()
+    if current_total <= budget:
+        return results, warnings
+
+    test_directories = {"test", "tests", "examples", "fixtures"}
+
+    def is_test_example(result: FileResult) -> bool:
+        return any(part in test_directories for part in Path(result.path).parts)
+
+    stage1 = sorted(
+        (
+            result
+            for result in results
+            if is_test_example(result) and can_outline(result)
+        ),
+        key=lambda result: (-result.est_tokens, result.path),
+    )
+    for result in stage1:
+        old_tokens = result.est_tokens
+        if downgrade_outline(result):
+            current_total += result.est_tokens - old_tokens
+        else:
+            to_metadata(result)
+            current_total -= old_tokens
+        if current_total <= budget:
+            return results, warnings
+
+    stage2 = sorted(
+        (result for result in results if can_outline(result)),
+        key=lambda result: (-result.est_tokens, result.path),
+    )
+    for result in stage2:
+        old_tokens = result.est_tokens
+        if downgrade_outline(result):
+            current_total += result.est_tokens - old_tokens
+            if current_total <= budget:
+                return results, warnings
+
+    current_total = total_tokens()
+    stage3 = sorted(
+        (
+            result
+            for result in results
+            if result.content is not None
+            and result.est_tokens > 0
+            and not protected(result)
+        ),
+        key=lambda result: (-result.est_tokens, result.path),
+    )
+    for result in stage3:
+        old_tokens = result.est_tokens
+        to_metadata(result)
+        current_total -= old_tokens
+        if current_total <= budget:
+            return results, warnings
+
+    warnings.append(
+        f"budget limit could not be reached: ~{current_total} processed tokens "
+        f"remain above {budget}"
+    )
+    return results, warnings
+
+
 def _collect_files(
     source: Path,
     output: Path,
@@ -248,6 +366,8 @@ def _collect_files(
     use_gitignore: bool,
     exclude: tuple[str, ...],
     code_mode: str,
+    budget: int | None,
+    focus: tuple[str, ...],
 ) -> tuple[list[FileResult], list[str]]:
     results: list[FileResult] = []
     warnings: list[str] = []
@@ -346,7 +466,14 @@ def _collect_files(
                 continue
             results.append(
                 _process_file(
-                    path, relative, data_mode, sample_size, warnings, code_mode
+                    path,
+                    relative,
+                    data_mode,
+                    sample_size,
+                    warnings,
+                    code_mode,
+                    budget,
+                    focus,
                 )
             )
     return results, warnings
@@ -386,6 +513,8 @@ def _process_file(
     sample_size: int,
     warnings: list[str],
     code_mode: str,
+    budget: int | None,
+    focus: tuple[str, ...],
 ) -> FileResult:
     media_type = _media_type(path)
     if _is_secret(path):
@@ -406,6 +535,14 @@ def _process_file(
 
     try:
         suffix = path.suffix.lower()
+        focused = matches_focus(relative, focus)
+        core = is_core_file(relative)
+        if (budget is not None or focus) and (focused or core):
+            if suffix in {".json", ".csv", ".xlsx", ".parquet"}:
+                data_mode = "full"
+            code_mode = "full"
+        elif budget is None and focus and is_outline_capable(relative):
+            code_mode = "outline"
         original_chars: int | None = None
         if suffix == ".pdf":
             action, content, reason = "included", _pdf_text(path), None

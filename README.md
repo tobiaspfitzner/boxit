@@ -11,6 +11,7 @@ Local Python CLI that packs a project folder with code, data, notebooks, PDFs, a
 - Smart excludes for secrets, lockfiles, minified/vendor files, source maps, and build/cache folders, plus project-local `.gitignore`
 - Optional top-five token report and large-bundle context-window warnings
 - Deterministic Python and JS/TS code outlines with `--code-mode outline`
+- Deterministic token budgets and case-insensitive focus priorities
 - Entirely local processing; no uploads or LLM API calls
 
 ## Installation
@@ -72,6 +73,14 @@ boxit --report
 
 The report is also shown automatically above 50,000 processed tokens. Above 150,000 processed tokens, a context-window warning is printed.
 
+For a budgeted export with focus priorities:
+
+```bash
+boxit --budget 120k --focus export,chart
+```
+
+`k` means 1000 tokens. Without `--budget`, `--focus` keeps focused and core files full and outlines other code files. Budget stages downgrade test/example and other code files to outlines, then non-core files to metadata. If the budget cannot be met, a warning is printed.
+
 Project-specific defaults live in `.boxit/config.toml`:
 
 ```toml
@@ -79,6 +88,8 @@ Project-specific defaults live in `.boxit/config.toml`:
 output = "boxit.txt"
 data_mode = "schema+sample"
 code_mode = "full"
+budget = "120k"
+focus = ["export", "chart"]
 sample_size = 100
 overwrite = "previous"
 exclude = ["temporary/", "*.log"]

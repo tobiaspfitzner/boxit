@@ -7,6 +7,7 @@ import textwrap
 from pathlib import Path
 
 JS_TS_SUFFIXES = frozenset({".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"})
+OUTLINE_SUFFIXES = frozenset({".py", *JS_TS_SUFFIXES})
 NOT_SHORTER_REASON = "fallback to full: processed output larger than or equal to original"
 PARSE_ERROR_REASON = "fallback to full: outline parse failed"
 NO_DECLARATIONS_REASON = "fallback to full: no supported outline declarations"
