@@ -212,6 +212,26 @@ class PackagerTests(unittest.TestCase):
 
         self.assertEqual(self.content("note.txt", output), "two")
 
+    def test_previous_bundle_is_skipped_when_output_is_elsewhere(self) -> None:
+        self.write("note.txt", "unique-old-bundle-marker")
+        first_output = self.source / "boxit.txt"
+        pack_project(self.source, first_output)
+
+        other_output = self.base / "other.txt"
+        pack_project(self.source, other_output)
+
+        self.assertEqual(self.action("boxit.txt", other_output), "skipped")
+        root = ET.parse(other_output).getroot()
+        entry = next(
+            item for item in root.find("manifest") if item.attrib["path"] == "boxit.txt"
+        )
+        self.assertEqual(entry.attrib["reason"], "previous boxit bundle excluded")
+        self.assertIsNone(self.content("boxit.txt", other_output))
+        self.assertEqual(
+            other_output.read_text(encoding="utf-8").count("unique-old-bundle-marker"),
+            1,
+        )
+
     def test_generated_files_and_directories_are_skipped(self) -> None:
         self.write(".git/config", "git-secret")
         self.write(".venv/lib/file.txt", "venv-content")

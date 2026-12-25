@@ -720,6 +720,17 @@ def _collect_files(
                     )
                 )
                 continue
+            if _is_previous_boxit(path):
+                warnings.append(f"{relative}: skipped previous boxit bundle")
+                results.append(
+                    FileResult(
+                        relative,
+                        _media_type(path),
+                        action="skipped",
+                        reason="previous boxit bundle excluded",
+                    )
+                )
+                continue
             results.append(
                 _process_file(
                     path,
