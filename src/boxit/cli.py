@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from .budget import parse_budget, parse_focus
@@ -83,6 +84,9 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="comma-separated case-insensitive path priorities",
     )
+    parser.add_argument("--ai", action="store_true", help="enable AI manifest triage")
+    parser.add_argument("--ai-summarize", action="store_true", help="summarize large files with the local AI endpoint")
+    parser.add_argument("--ai-model", default=None, help="override the configured AI model")
     return parser
 
 
@@ -113,6 +117,9 @@ def _run_pack(
     code_mode: str | None = None,
     budget: int | None = None,
     focus: tuple[str, ...] | None = None,
+    ai_triage: bool = False,
+    ai_summarize: bool = False,
+    ai_model: str | None = None,
 ) -> int:
     try:
         source_path = (source or Path.cwd()).expanduser()
@@ -123,6 +130,11 @@ def _run_pack(
         output_path = (
             source_path / config.output if output is None else output.expanduser()
         )
+        ai_config = config.ai
+        if ai_model is not None:
+            if not ai_model.strip():
+                raise ValueError("ai model must be non-empty")
+            ai_config = replace(ai_config, model=ai_model.strip())
         stats = PackStats()
         warnings = pack_project(
             source_path,
@@ -136,7 +148,12 @@ def _run_pack(
             code_mode=config.code_mode if code_mode is None else code_mode,
             budget=config.budget if budget is None else budget,
             focus=config.focus if focus is None else focus,
+            ai_config=ai_config,
+            ai_triage=ai_triage,
+            ai_summarize=ai_summarize,
         )
+        if ai_model is not None and not ai_triage and not ai_summarize:
+            warnings.append("--ai-model has no effect without --ai or --ai-summarize")
     except (OSError, ValueError) as exc:
         print(f"boxit: error: {exc}", file=sys.stderr)
         return 1
@@ -160,6 +177,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         code_mode=args.code_mode,
         budget=args.budget,
         focus=args.focus,
+        ai_triage=args.ai,
+        ai_summarize=args.ai_summarize,
+        ai_model=args.ai_model,
     )
 
 

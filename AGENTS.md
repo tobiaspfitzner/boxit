@@ -1,7 +1,7 @@
 # AGENTS.md
 
 ## Ziel
-Lokales Python-CLI `boxit` (Release 0.2), das einen Projektordner mit gemischten Dateitypen in eine KI-lesbare UTF-8-`.txt`-Datei mit XML-Tags und Manifest packt. Die lokale LLM-Zusammenfassung ist nur Roadmap.
+Lokales Python-CLI `boxit` (Release 0.2), das einen Projektordner mit gemischten Dateitypen in eine KI-lesbare UTF-8-`.txt`-Datei mit XML-Tags und Manifest packt. Die lokale LLM-Zusammenfassung ist optional über `--ai`/`--ai-summarize` verfügbar.
 
 ## Tech Stack und Befehle
 - Python mit `uv`; Laufzeit: Standardbibliothek, `pypdf`, `pathspec`, `openpyxl`, `python-docx`, `pyarrow`.
@@ -20,7 +20,7 @@ Lokales Python-CLI `boxit` (Release 0.2), das einen Projektordner mit gemischten
 - Kein separates Lint-Tool; der Syntaxcheck bleibt der minimale statische Check.
 
 ## Harte Constraints
-- Ausschließlich lokal verarbeiten; keine Uploads oder LLM-API-Calls.
+- Standardmäßig ausschließlich lokal und offline; keine Uploads oder LLM-API-Calls ohne explizites `--ai`/`--ai-summarize`-Opt-in. Opt-in erlaubt nur HTTP-Calls an den konfigurierten lokalen/compatiblen Endpoint via `urllib.request`.
 - UTF-8, wohlgeformtes XML mit Root `<boxit version="2">`; alle Inhalts- und Attributwerte korrekt escapen.
 - Manifest mit Pfad, Medientyp, Originalgröße, SHA-256, Aktion und Token-Schätzungen; Secrets werden nicht gelesen und erhalten keinen Hash.
 - Secrets wie `.env` und typische Schlüsseldateien standardmäßig ausschließen und warnen.
@@ -35,6 +35,7 @@ Lokales Python-CLI `boxit` (Release 0.2), das einen Projektordner mit gemischten
 - JSON-Array-Schema-Inference auf 100 Elemente begrenzen; bei Kürzung `schema_truncated=true`.
 - Outline nur für Python und `.js`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.jsx`; `.mts`/`.cts` und andere Textdateien bleiben full. Parse-Fehler, unsupported Syntax (inklusive multiline Import-/Export-Anweisungen) oder nicht kürzere Outlines fallen auf den Originaltext zurück.
 - Budget-Stufen dürfen fokussierte/Core-Dateien nicht downgraden; nicht erreichbares Budget erzeugt eine Warnung, Metadata-Downgrades verwenden `reason="budget limit"`.
+- AI-Triage erwartet striktes Pfad→Aktion-JSON und fällt bei ungültiger Antwort/Timeout auf die deterministische Heuristik zurück. Overflow-Summaries verwenden `action="summarized"`; Secrets werden niemals gelesen oder an das Modell gesendet. `.boxit/cache` wird still vom Scan und als Output-Pfad ausgeschlossen.
 
 ## Git
 - `auto-commit` für Arbeitsstände; Push nur nach ausdrücklicher Freigabe.

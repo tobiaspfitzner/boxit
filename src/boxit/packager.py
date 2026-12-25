@@ -9,13 +9,14 @@ import re
 import sys
 import tempfile
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pathspec
 from pypdf import PdfReader
 
+from .ai import AIConfig, AIError, summarize_text, triage_manifest
 from .budget import (
     is_core_file,
     is_outline_capable,
@@ -192,6 +193,9 @@ def pack_project(
     code_mode: str = DEFAULT_CODE_MODE,
     budget: int | str | None = None,
     focus: Iterable[str] | str | None = None,
+    ai_config: AIConfig | None = None,
+    ai_triage: bool = False,
+    ai_summarize: bool = False,
 ) -> list[str]:
     """Pack *source* into *output* and return human-readable warnings."""
     if data_mode not in DATA_MODES:
@@ -207,6 +211,12 @@ def pack_project(
     exclude_patterns = tuple(exclude)
     budget = parse_budget(budget)
     focus = parse_focus(focus)
+    if ai_config is None:
+        ai_config = AIConfig()
+    ai_warning = None
+    if ai_triage and not focus and budget is None:
+        ai_triage = False
+        ai_warning = "--ai requires --focus and/or --budget; skipping AI triage"
 
     source_path = Path(source).expanduser()
     output_path = Path(output).expanduser()
@@ -237,7 +247,26 @@ def pack_project(
         focus,
     )
     results.sort(key=lambda result: result.path)
-    if budget is not None:
+    if ai_warning:
+        warnings.append(ai_warning)
+    cache_dir = source_path / ".boxit" / "cache"
+    if ai_summarize:
+        results, warnings = _apply_ai_summaries(
+            results, warnings, ai_config, cache_dir, sample_size, budget, focus
+        )
+    if ai_triage and (focus or budget is not None):
+        try:
+            actions = triage_manifest(
+                ai_config, _compact_manifest(results), focus, cache_dir
+            )
+            results = _apply_triage(
+                results, actions, ai_config, cache_dir, sample_size, budget, focus
+            )
+        except AIError as exc:
+            warnings.append(f"AI triage failed: {exc}; using deterministic budget heuristic")
+            if budget is not None:
+                results, warnings = _apply_budget(results, warnings, budget, focus)
+    elif budget is not None:
         results, warnings = _apply_budget(results, warnings, budget, focus)
     _write_xml(_build_xml(results), output_path)
     if stats is not None:
@@ -358,6 +387,163 @@ def _apply_budget(
     return results, warnings
 
 
+def _compact_manifest(results: list[FileResult]) -> list[dict]:
+    return [
+        {
+            "path": result.path,
+            "est_tokens": result.est_tokens,
+            "est_tokens_original": result.est_tokens_original,
+        }
+        for result in results
+        if result.content is not None and not _is_secret(Path(result.path))
+    ]
+
+
+def _reprocess_result(
+    result: FileResult,
+    data_mode: str,
+    code_mode: str,
+    sample_size: int,
+    budget: int | None,
+    focus: tuple[str, ...],
+    source_path: Path,
+) -> FileResult | None:
+    processed = _process_file(
+        source_path / result.path,
+        result.path,
+        data_mode,
+        sample_size,
+        [],
+        code_mode,
+        budget,
+        focus,
+        mode_override=(data_mode, code_mode),
+        record_warnings=False,
+    )
+    if processed.action == "error":
+        return None
+    processed.size = result.size
+    processed.sha256 = result.sha256
+    processed.est_tokens_original = result.est_tokens_original
+    return processed
+
+
+def _reprocess_outline(
+    result: FileResult,
+    sample_size: int,
+    budget: int | None,
+    focus: tuple[str, ...],
+    source_path: Path,
+) -> FileResult | None:
+    processed = _reprocess_result(result, "full", "outline", sample_size, budget, focus, source_path)
+    if processed is None or processed.action != "outline" or processed.content is None:
+        return None
+    original_tokens = result.est_tokens_original
+    if original_tokens is not None and processed.est_tokens >= original_tokens:
+        return None
+    if original_tokens is None and len(processed.content) >= len(result.content or ""):
+        return None
+    return processed
+
+
+def _apply_ai_summaries(
+    results: list[FileResult],
+    warnings: list[str],
+    config: AIConfig,
+    cache_dir: Path,
+    sample_size: int,
+    budget: int | None,
+    focus: tuple[str, ...],
+) -> tuple[list[FileResult], list[str]]:
+    for index, result in enumerate(results):
+        if result.content is None or _is_secret(Path(result.path)):
+            continue
+        original_tokens = result.est_tokens_original
+        if original_tokens is None or original_tokens <= config.summarize_over_tokens:
+            continue
+        try:
+            full = _reprocess_result(result, "full", "full", sample_size, budget, focus, cache_dir.parent.parent)
+            if full is None or full.content is None:
+                raise AIError("full content unavailable")
+            summary = summarize_text(config, result.path, full.content, cache_dir)
+            if not summary.strip() or len(summary) >= len(full.content):
+                raise AIError("summary is not shorter")
+            results[index] = replace(
+                full,
+                content=summary,
+                action="summarized",
+                reason="ai summary",
+                est_tokens=_tokens(len(summary)),
+                est_tokens_original=result.est_tokens_original,
+            )
+        except AIError as exc:
+            warnings.append(f"AI summary failed for {result.path}: {exc}")
+    return results, warnings
+
+
+def _apply_triage(
+    results: list[FileResult],
+    actions: dict[str, str],
+    config: AIConfig,
+    cache_dir: Path,
+    sample_size: int,
+    budget: int | None,
+    focus: tuple[str, ...],
+) -> list[FileResult]:
+    candidates = [
+        result
+        for result in results
+        if result.content is not None and not _is_secret(Path(result.path))
+    ]
+    candidate_paths = {result.path for result in candidates}
+    if set(actions) != candidate_paths:
+        raise AIError("triage paths do not match candidates")
+
+    updated: list[FileResult] = []
+    for result in results:
+        if result.path not in candidate_paths:
+            updated.append(result)
+            continue
+        action = actions[result.path]
+        if action == "metadata":
+            updated.append(
+                replace(result, content=None, action="metadata", reason="ai triage", est_tokens=0)
+            )
+            continue
+        if action == "full":
+            processed = _reprocess_result(result, "full", "full", sample_size, budget, focus, cache_dir.parent.parent)
+            if processed is None:
+                raise AIError("full reprocess failed")
+            updated.append(processed)
+            continue
+        if action == "outline":
+            processed = _reprocess_outline(result, sample_size, budget, focus, cache_dir.parent.parent)
+            if processed is None:
+                raise AIError("outline unavailable")
+            updated.append(processed)
+            continue
+        if action == "summary":
+            full = _reprocess_result(result, "full", "full", sample_size, budget, focus, cache_dir.parent.parent)
+            if full is None or full.content is None:
+                raise AIError("full content unavailable")
+            summary = summarize_text(config, result.path, full.content, cache_dir)
+            if not summary.strip() or len(summary) >= len(full.content):
+                raise AIError("summary is not shorter")
+            updated.append(
+                replace(
+                    full,
+                    content=summary,
+                    action="summarized",
+                    reason="ai summary",
+                    est_tokens=_tokens(len(summary)),
+                    est_tokens_original=result.est_tokens_original,
+                )
+            )
+            continue
+        raise AIError("invalid triage action")
+    return updated
+
+
 def _collect_files(
     source: Path,
     output: Path,
@@ -380,7 +566,9 @@ def _collect_files(
         for name in sorted(dirnames):
             path = current / name
             relative = path.relative_to(source).as_posix()
-            if path.is_symlink():
+            if relative == ".boxit/cache" or relative.startswith(".boxit/cache/"):
+                pass
+            elif path.is_symlink():
                 relative = path.relative_to(source).as_posix()
                 warnings.append(f"{relative}/: skipped symlink directory")
                 results.append(
@@ -423,6 +611,8 @@ def _collect_files(
         for name in sorted(filenames):
             path = current / name
             relative = path.relative_to(source).as_posix()
+            if relative == ".boxit/cache" or relative.startswith(".boxit/cache/"):
+                continue
             if path.is_symlink():
                 warnings.append(f"{relative}: skipped symlink")
                 results.append(
@@ -515,7 +705,13 @@ def _process_file(
     code_mode: str,
     budget: int | None,
     focus: tuple[str, ...],
+    mode_override: tuple[str, str] | None = None,
+    record_warnings: bool = True,
 ) -> FileResult:
+    if mode_override is not None:
+        data_mode, code_mode = mode_override
+    if not record_warnings:
+        warnings = []
     media_type = _media_type(path)
     if _is_secret(path):
         warnings.append(f"{relative}: excluded secret-like file")
@@ -535,14 +731,15 @@ def _process_file(
 
     try:
         suffix = path.suffix.lower()
-        focused = matches_focus(relative, focus)
-        core = is_core_file(relative)
-        if (budget is not None or focus) and (focused or core):
-            if suffix in {".json", ".csv", ".xlsx", ".parquet"}:
-                data_mode = "full"
-            code_mode = "full"
-        elif budget is None and focus and is_outline_capable(relative):
-            code_mode = "outline"
+        if mode_override is None:
+            focused = matches_focus(relative, focus)
+            core = is_core_file(relative)
+            if (budget is not None or focus) and (focused or core):
+                if suffix in {".json", ".csv", ".xlsx", ".parquet"}:
+                    data_mode = "full"
+                code_mode = "full"
+            elif budget is None and focus and is_outline_capable(relative):
+                code_mode = "outline"
         original_chars: int | None = None
         if suffix == ".pdf":
             action, content, reason = "included", _pdf_text(path), None
@@ -676,10 +873,12 @@ def _ensure_output_allowed(output_path: Path, source_path: Path) -> None:
         relative = output_path.relative_to(source_path)
     except ValueError:
         relative = None
-    if relative is not None and any(
-        _is_hard_excluded_name(part) for part in relative.parts
-    ):
-        raise ValueError("output must not be in a hard-excluded path")
+    if relative is not None:
+        relative_posix = relative.as_posix()
+        if relative_posix == ".boxit/cache" or relative_posix.startswith(".boxit/cache/"):
+            raise ValueError("output must not be in the AI cache directory")
+        if any(_is_hard_excluded_name(part) for part in relative.parts):
+            raise ValueError("output must not be in a hard-excluded path")
     if output_path == source_path / ".boxit" / "config.toml":
         raise ValueError("output must not overwrite the project config")
 

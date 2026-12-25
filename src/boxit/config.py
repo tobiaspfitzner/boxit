@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from .ai import AIConfig, parse_ai_config
 from .budget import parse_budget, parse_focus
 from .packager import (
     CODE_MODES,
@@ -28,6 +29,7 @@ class PackConfig:
     code_mode: str = DEFAULT_CODE_MODE
     budget: int | None = None
     focus: tuple[str, ...] = ()
+    ai: AIConfig = field(default_factory=AIConfig)
 
 
 def load_config(project_root: Path) -> PackConfig:
@@ -77,6 +79,7 @@ def load_config(project_root: Path) -> PackConfig:
         raise ValueError(f"invalid code_mode: {code_mode}")
     budget = parse_budget(pack.get("budget"))
     focus = parse_focus(pack.get("focus", []))
+    ai_config = parse_ai_config(data.get("ai", {}))
 
     return PackConfig(
         output=output,
@@ -87,6 +90,7 @@ def load_config(project_root: Path) -> PackConfig:
         code_mode=code_mode,
         budget=budget,
         focus=focus,
+        ai=ai_config,
     )
 
 

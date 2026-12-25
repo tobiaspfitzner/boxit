@@ -12,6 +12,7 @@ Local Python CLI that packs a project folder with code, data, notebooks, PDFs, a
 - Optional top-five token report and large-bundle context-window warnings
 - Deterministic Python and JS/TS code outlines with `--code-mode outline`
 - Deterministic token budgets and case-insensitive focus priorities
+- Optional local AI triage and overflow summaries with SHA-256 caching
 - Entirely local processing; no uploads or LLM API calls
 
 ## Installation
@@ -80,6 +81,32 @@ boxit --budget 120k --focus export,chart
 ```
 
 `k` means 1000 tokens. Without `--budget`, `--focus` keeps focused and core files full and outlines other code files. Budget stages downgrade test/example and other code files to outlines, then non-core files to metadata. If the budget cannot be met, a warning is printed.
+
+## Local AI add-on (opt-in)
+
+For AI manifest triage with focus and/or budget:
+
+```bash
+boxit --ai --focus export --budget 120k
+```
+
+For large-file overflow summaries:
+
+```bash
+boxit --ai-summarize
+```
+
+`--ai` requires `--focus` and/or `--budget`; without them no request is made. `--ai-model` alone also makes no request. Configuration lives in `[ai]`:
+
+```toml
+[ai]
+endpoint = "http://127.0.0.1:11434/v1"
+model = "llama3.2"
+summarize_over_tokens = 12000
+cache = true
+```
+
+Triage expects a strict JSON object mapping paths to `full`, `outline`, `summary`, or `metadata`. Invalid responses and timeouts fall back to the deterministic heuristic with a warning. Overflow summaries use `action="summarized"` and preserve the original token estimate. The API key is read only from `BOXIT_AI_API_KEY`; `.boxit/cache` is excluded from packing.
 
 Project-specific defaults live in `.boxit/config.toml`:
 
