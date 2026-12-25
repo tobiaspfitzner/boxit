@@ -1,52 +1,60 @@
 # boxit
 
-Lokales Python-CLI, das einen Projektordner mit Code, Daten, Notebooks, PDFs und weiteren Dateitypen in eine KI-lesbare UTF-8-`.txt`-Datei mit XML-Tags und Manifest packt.
+Local Python CLI that packs a project folder with code, data, notebooks, PDFs, and other file types into one AI-readable UTF-8 `.txt` file with XML tags and a manifest.
 
 ## Features
 
-- XML-Export mit Manifest, SHA-256 und Token-Schätzung
-- JSON, CSV, XLSX und Parquet mit `full`, `schema` und `schema+sample`
-- Notebooks ohne Outputs und Base64-Attachments
-- PDF-Text sowie DOCX-Text-Extraktion
-- Smarte Excludes für Secrets, Lockfiles, Build-/Cache-Ordner und projektlokale `.gitignore`
-- Ausschließlich lokale Verarbeitung; keine Uploads oder LLM-API-Calls
+- XML export with manifest, SHA-256, and token estimates
+- JSON, CSV, XLSX, and Parquet with `full`, `schema`, and `schema+sample` modes
+- Notebooks without outputs and base64 attachments
+- PDF and DOCX text extraction
+- Smart excludes for secrets, lockfiles, build/cache folders, and project-local `.gitignore`
+- Entirely local processing; no uploads or LLM API calls
 
 ## Installation
+
+### From GitHub — no clone needed
+
+```bash
+uv tool install git+https://github.com/tobiaspfitzner/boxit
+```
+
+### From a local checkout
 
 ```bash
 uv tool install .
 ```
 
-Für ein Update:
+For an update:
 
 ```bash
 uv tool install --reinstall .
 ```
 
-Alternativ lokal ohne globale Installation:
+For local development without a global install:
 
 ```bash
 uv sync
 uv run boxit
 ```
 
-## Verwendung
+## Usage
 
-Im aktuellen Projektordner:
+Run from the project folder you want to pack:
 
 ```bash
 boxit
 ```
 
-Input ist der aktuelle Ordner, Output ist `./boxit.txt`.
+The input is the current folder and the output is `./boxit.txt`.
 
-Expliziter Export:
+Explicit export:
 
 ```bash
-boxit pack <quelle> -o <ziel.txt>
+boxit pack <source> -o <target.txt>
 ```
 
-Projektspezifische Defaults liegen in `.boxit/config.toml`:
+Project-specific defaults live in `.boxit/config.toml`:
 
 ```toml
 [pack]
@@ -57,9 +65,29 @@ overwrite = "previous"
 exclude = ["temporary/", "*.log"]
 ```
 
-`--no-gitignore` deaktiviert die projektlocale `.gitignore`; harte Excludes bleiben aktiv.
+`--no-gitignore` disables the project-local `.gitignore`; hard excludes remain active.
 
-## Entwicklung
+## Example output
+
+Formatted for readability; the actual export is UTF-8 XML:
+
+```xml
+<?xml version='1.0' encoding='utf-8'?>
+<boxit version="2">
+  <manifest>
+    <entry path="hello.py" action="included" media_type="text/x-python"
+           size="21" sha256="dedeed76e371ab1cb0454d9814de0ec8c0dab847af727fd3078ccc91bc396120"
+           est_tokens="6" est_tokens_original="6" />
+  </manifest>
+  <files>
+    <file path="hello.py" action="included">
+      <content>print("Hello boxit")</content>
+    </file>
+  </files>
+</boxit>
+```
+
+## Development
 
 ```bash
 uv sync
@@ -67,6 +95,6 @@ uv run python -m unittest discover -s tests -v
 uv run python -m compileall -q src tests
 ```
 
-## Lizenz
+## License
 
-MIT License, siehe [LICENSE](LICENSE).
+MIT License, see [LICENSE](LICENSE).
