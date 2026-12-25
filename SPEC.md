@@ -12,12 +12,13 @@ Nicht Teil des MVP: Uploads, API-Aufrufe, Base64-Binärpayloads und lokale LLM-Z
 
 ```text
 boxit
-boxit pack [<quelle>] [-o <ziel.txt>] [--data-mode full|schema|schema+sample] [--sample-size N] [--no-gitignore]
+boxit pack [<quelle>] [-o <ziel.txt>] [--data-mode full|schema|schema+sample] [--sample-size N] [--no-gitignore] [--report]
 ```
 
 - Ohne Argumente packt `boxit` den aktuellen Ordner und schreibt standardmäßig `./boxit.txt` dorthin.
 - `boxit pack` akzeptiert dieselben Defaults. Explizite CLI-Optionen haben Vorrang vor der Projekt-Config.
 - `--no-gitignore` deaktiviert nur die projektlocale `.gitignore`; harte Excludes bleiben aktiv.
+- `--report` zeigt nach der Token-Zeile die Top 5 inhaltshaltiger Dateien nach `est_tokens`. Der Report erscheint auch automatisch bei strikt mehr als 50.000 verarbeiteten Gesamt-Tokens. Bei strikt mehr als 150.000 verarbeiteten Tokens wird eine Warnung über mögliche Kontextfenster-Überschreitung auf stderr ausgegeben.
 - Projektspezifische Defaults stehen in `.boxit/config.toml`:
 
 ```toml
@@ -78,7 +79,7 @@ Parserfehler neuer Formate werden wie PDF-Fehler als Warnung und `<placeholder>`
 
 ## 5. Excludes und Robustheit
 
-- Standard-`skipped`: `uv.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock`, `*.min.js`, `*.min.css`, `vendor/`, `node_modules`, `dist`, `build`, `.pytest_cache`, `.git`, `.venv`, `__pycache__`, `.DS_Store` und die Legacy-Pfade `.bundle`/`bundle.txt`.
+- Standard-`skipped`: `uv.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock`, `*.min.js`, `*.min.css`, `*.map`, `vendor/`, `coverage/`, `.next/`, `.nuxt/`, `target/`, `.mypy_cache/`, `.ruff_cache/`, `.tox/`, `node_modules`, `dist`, `build`, `.pytest_cache`, `.git`, `.venv`, `__pycache__`, `.DS_Store` und die Legacy-Pfade `.bundle`/`bundle.txt`.
 - Projekt-.gitignore wird mit `pathspec` ausgewertet, einschließlich Negation. `--no-gitignore` schaltet nur diesen Layer ab.
 - Config-`exclude`-Muster werden zusätzlich angewendet. Secrets, Symlinks und die Zieldatei haben immer Vorrang.
 - `_array_item_schema()` untersucht maximal 100 Array-Elemente rekursiv. Größere Arrays setzen `schema_truncated=true` und `items_inspected`; deterministische `one_of`-Varianten bleiben erhalten.
@@ -87,6 +88,7 @@ Parserfehler neuer Formate werden wie PDF-Fehler als Warnung und `<placeholder>`
 - Vorherige Exporte werden vollständig als wohlgeformtes `<boxit version="2">`-Dokument mit `manifest` und `files` validiert.
 - CR und CRLF werden als XML-Zeichenreferenzen serialisiert, damit geparste Contents unverändert bleiben; BOM-fähige `.gitignore`-Dateien werden unterstützt.
 - Der MVP hält XML und JSON-Schemata im Arbeitsspeicher; für sehr große Inputs ist Streaming später nötig. Secret-Erkennung ist dateinamenbasiert.
+- Die SVG-Größenregel und eine OCR-/Textbeschreibung sind für Issue 1 nicht implementiert; das bisherige SVG-Metadaten-Verhalten bleibt unverändert und wird separat besprochen.
 
 ## 6. Akzeptanzkriterien
 
@@ -99,6 +101,7 @@ Parserfehler neuer Formate werden wie PDF-Fehler als Warnung und `<placeholder>`
 7. Große JSON-Arrays werden auf 100 rekursiv untersuchte Elemente begrenzt und als gekürzt markiert.
 8. `uv run python -m unittest discover -s tests -v` und der Syntaxcheck sind erfolgreich.
 9. Kleine JSON/CSV-Fallbacks, Minified-/Vendor-Excludes und TypeScript-MIME-Typen sind durch Regressionstests abgedeckt.
+10. Token-Report, 50k-/150k-Schwellen, Warnung, neue Cache-/Build-Excludes und `*.map` sind durch Regressionstests abgedeckt.
 
 ## 7. CI und Release
 

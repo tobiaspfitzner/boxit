@@ -8,7 +8,8 @@ Local Python CLI that packs a project folder with code, data, notebooks, PDFs, a
 - JSON, CSV, XLSX, and Parquet with `full`, `schema`, and `schema+sample` modes
 - Notebooks without outputs and base64 attachments
 - PDF and DOCX text extraction
-- Smart excludes for secrets, lockfiles, build/cache folders, and project-local `.gitignore`
+- Smart excludes for secrets, lockfiles, minified/vendor files, source maps, and build/cache folders, plus project-local `.gitignore`
+- Optional top-five token report and large-bundle context-window warnings
 - Entirely local processing; no uploads or LLM API calls
 
 ## Installation
@@ -53,6 +54,14 @@ Explicit export:
 ```bash
 boxit pack <source> -o <target.txt>
 ```
+
+For a top-five token report:
+
+```bash
+boxit --report
+```
+
+The report is also shown automatically above 50,000 processed tokens. Above 150,000 processed tokens, a context-window warning is printed.
 
 Project-specific defaults live in `.boxit/config.toml`:
 

@@ -59,7 +59,29 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="ignore the project .gitignore (hard excludes still apply)",
     )
+    parser.add_argument(
+        "--report",
+        action="store_true",
+        help="show the five files with the highest estimated token counts",
+    )
     return parser
+
+
+def _print_token_summary(stats: PackStats, report: bool) -> None:
+    print(
+        f"Tokens: ~{stats.est_tokens} processed / "
+        f"~{stats.est_tokens_original} original"
+    )
+    if (report or stats.est_tokens > 50_000) and stats.top_files:
+        print("Top 5 files by estimated tokens:")
+        for path, tokens in stats.top_files:
+            print(f"  {path}: ~{tokens} tokens")
+    if stats.est_tokens > 150_000:
+        print(
+            f"warning: Bundle has ~{stats.est_tokens} processed tokens "
+            "and may exceed typical context windows.",
+            file=sys.stderr,
+        )
 
 
 def _run_pack(
@@ -68,6 +90,7 @@ def _run_pack(
     data_mode: str | None = None,
     sample_size: int | None = None,
     use_gitignore: bool = True,
+    report: bool = False,
 ) -> int:
     try:
         source_path = (source or Path.cwd()).expanduser()
@@ -95,10 +118,7 @@ def _run_pack(
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
     print(f"Created {output_path}")
-    print(
-        f"Tokens: ~{stats.est_tokens} processed / "
-        f"~{stats.est_tokens_original} original"
-    )
+    _print_token_summary(stats, report)
     return 0
 
 
@@ -111,6 +131,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.data_mode,
         args.sample_size,
         use_gitignore=not args.no_gitignore,
+        report=args.report,
     )
 
 

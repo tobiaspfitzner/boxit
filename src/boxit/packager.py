@@ -9,7 +9,7 @@ import re
 import sys
 import tempfile
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -34,6 +34,13 @@ _SKIP_DIR_NAMES = {
     "build",
     ".bundle",
     "vendor",
+    "coverage",
+    ".next",
+    ".nuxt",
+    "target",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
 }
 _SKIP_FILE_NAMES = {
     ".DS_Store",
@@ -157,6 +164,7 @@ class FileResult:
 class PackStats:
     est_tokens: int = 0
     est_tokens_original: int = 0
+    top_files: list[tuple[str, int]] = field(default_factory=list)
 
 
 def pack_project(
@@ -208,6 +216,13 @@ def pack_project(
         stats.est_tokens_original = sum(
             result.est_tokens_original or 0 for result in results
         )
+        stats.top_files = [
+            (result.path, result.est_tokens)
+            for result in sorted(
+                (result for result in results if result.content is not None),
+                key=lambda result: (-result.est_tokens, result.path),
+            )[:5]
+        ]
     return warnings
 
 
@@ -489,7 +504,7 @@ def _tokens(chars: int) -> int:
 
 
 def _is_hard_excluded_name(name: str) -> bool:
-    return name in _SKIP_NAMES or name.lower().endswith((".min.js", ".min.css"))
+    return name in _SKIP_NAMES or name.lower().endswith((".min.js", ".min.css", ".map"))
 
 
 def _ensure_output_allowed(output_path: Path, source_path: Path) -> None:

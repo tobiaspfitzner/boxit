@@ -12,6 +12,7 @@ Lokales Python-CLI `boxit` (Release 0.2), das einen Projektordner mit gemischten
 - Globale Installation: `uv tool install --reinstall .`
 - Tests: `uv run python -m unittest discover -s tests -v`
 - Syntaxcheck: `uv run python -m compileall -q src tests`
+- Token-Report: `boxit --report` (Top 5; automatisch über 50.000 verarbeitete Tokens, Warnung über 150.000)
 - CI: `.github/workflows/ci.yml` für Pushs auf `main` und Pull Requests
 - Release: `.github/workflows/release.yml` für Tags `v*.*.*`; Tag muss zur Version in `pyproject.toml` passen
 - Kein separates Lint-Tool; der Syntaxcheck bleibt der minimale statische Check.
@@ -23,7 +24,7 @@ Lokales Python-CLI `boxit` (Release 0.2), das einen Projektordner mit gemischten
 - Secrets wie `.env` und typische Schlüsseldateien standardmäßig ausschließen und warnen.
 - Keine Binärinhalte oder Base64-Payloads; Notebook-Outputs und Attachments entfernen.
 - JSON/CSV/XLSX/Parquet-Modi `full`, `schema`, `schema+sample`; Standard `schema+sample` mit 100 Elementen. JSON/CSV fallen bei zu groß ausfallendem komprimiertem Output auf den Originaltext zurück. DOCX wird als Text extrahiert.
-- Lockfiles, `*.min.js`, `*.min.css`, `vendor/`, `node_modules`, `dist`, `build`, `.pytest_cache` und bisherige generierte/VCS-Ordner standardmäßig `skipped`.
+- Lockfiles, `*.min.js`, `*.min.css`, `*.map`, `vendor/`, `coverage/`, `.next/`, `.nuxt/`, `target/`, `.mypy_cache/`, `.ruff_cache/`, `.tox/`, `node_modules`, `dist`, `build`, `.pytest_cache` und bisherige generierte/VCS-Ordner standardmäßig `skipped`.
 - TypeScript-Endungen `.ts`, `.tsx`, `.mts` und `.cts` verwenden `text/typescript`.
 - Projekt-.gitignore über `pathspec`; `--no-gitignore` deaktiviert sie. `[pack] exclude = [...]` unterstützt zusätzliche relative Muster. Harte Secret-/Symlink-/Output-Regeln gewinnen immer.
 - Symlinks nicht folgen; Zieldatei nicht rekursiv einlesen; hart excludeste Output-Pfade und `.boxit/config.toml` sind verboten.
