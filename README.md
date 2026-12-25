@@ -64,7 +64,7 @@ For a deterministic code outline:
 boxit --code-mode outline
 ```
 
-The default is `full`. The CLI option overrides `.boxit/config.toml`; parse errors, unsupported syntax (including multiline import/export statements), or outlines that are not shorter fall back to the original text.
+The default is `full`. The CLI option overrides `.boxit/config.toml`. The JS/TS lexer handles shebangs, comments, strings, nested template literals, regex literals, multiline imports/exports, exported data and arrow functions, and TypeScript interfaces/types/declare statements. Top-level runtime statements are skipped without discarding recognized declarations. Only lexer/bracket errors, zero extracted declarations, or outlines that are not shorter fall back to the original text.
 
 For a top-five token report:
 
@@ -102,7 +102,7 @@ For symbol-level hybrid compression of large, non-focused Python and JS/TS symbo
 boxit --symbol-summarize --focus export
 ```
 
-Imports, exports, small symbols, and focused symbols retain their original code. Large symbol bodies are replaced by compact JSON markers containing `role`, `calls`, and `risks`; failures fall back to a signature-only outline when it is shorter. Symbol summaries use the same opt-in AI endpoint and cache as the other AI features.
+Imports, exports, small symbols, and focused symbols retain their original code. Large symbol bodies are replaced by compact JSON markers containing `role`, `calls`, and `risks`; failures fall back to a signature-only outline when it is shorter. Symbol summaries use the same opt-in AI endpoint and cache as the other AI features. The symbol scanner is conservative and falls back to full text beyond 100 nested JS/TS symbols.
 
 `--ai` requires `--focus` and/or `--budget`; without them no request is made. `--ai-model` alone also makes no request. Configuration lives in `[ai]`:
 

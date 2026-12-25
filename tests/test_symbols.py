@@ -120,6 +120,34 @@ class SymbolTests(unittest.TestCase):
         self.assertIn("let value = 1;", focused)
         self.assertEqual(focused.count("@boxit-summary"), 1)
 
+    def test_js_multiline_import_and_arrow_forms(self) -> None:
+        sources = {
+            "imports.js": 'import {\n  foo\n} from "./thing";\nexport function big() {\n  let value = 1;\n  value += 2;\n  value += 3;\n  value += 4;\n  value += 5;\n  return value;\n}\n',
+            "typed.ts": 'export const f: (x:number)=>number = (x)=>{\n  let value = 1;\n  value += 2;\n  value += 3;\n  value += 4;\n  value += 5;\n  return value;\n};\n',
+            "multiline.js": 'export const f =\n  (x) => {\n    let value = 1;\n    value += 2;\n    value += 3;\n    value += 4;\n    value += 5;\n    return value;\n  };\n',
+        }
+        for name, text in sources.items():
+            with self.subTest(name=name):
+                with patch("boxit.symbols._request_json", side_effect=lambda *args, **kwargs: response_with_content(summary_content())) as request:
+                    rendered, action, _, warnings = self.render(
+                        text, name, AIConfig(symbol_min_tokens=1, workers=1, cache=False)
+                    )
+                self.assertEqual(action, "summarized")
+                self.assertEqual(request.call_count, 1)
+                self.assertEqual(warnings, [])
+                self.assertIn("@boxit-summary", rendered)
+
+    def test_deep_nested_js_symbols_fall_back_safely(self) -> None:
+        text = "".join(f"function f{index}() {{\n" for index in range(150)) + "return 1;\n" + "}\n" * 150
+        with patch("boxit.symbols._request_json") as request:
+            rendered, action, _, warnings = self.render(
+                text, "deep.js", AIConfig(symbol_min_tokens=1, workers=1, cache=False)
+            )
+        self.assertEqual(rendered, text)
+        self.assertIsNone(action)
+        self.assertTrue(warnings)
+        request.assert_not_called()
+
     def test_pack_cache_hit_and_opt_in(self) -> None:
         text = big_python()
         (self.source / "sample.py").write_text(text, encoding="utf-8")

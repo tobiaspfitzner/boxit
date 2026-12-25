@@ -165,12 +165,13 @@ export type ID = string;
         self.assertEqual(content, source)
         self.assertIn("parse failed", reason)
 
-    def test_jsx_unsupported_syntax_falls_back(self) -> None:
+    def test_jsx_runtime_is_skipped(self) -> None:
         source = "export const View = () => {\n  return <div>body</div>;\n};\n"
         action, content, reason = outline_content(Path("view.tsx"), source)
-        self.assertEqual(action, "included")
-        self.assertEqual(content, source)
-        self.assertIn("parse failed", reason)
+        self.assertEqual(action, "outline")
+        self.assertIn("export const View = () => { ... }", content)
+        self.assertNotIn("<div>", content)
+        self.assertTrue(reason)
 
     def test_config_and_cli_override(self) -> None:
         source = '''def long_function(value: int) -> int:
@@ -228,52 +229,57 @@ export type ID = string;
             self.assertEqual(self.action(f"file{suffix}"), "included")
             self.assertEqual(self.content(f"file{suffix}"), source)
 
-    def test_multiple_declarators_fall_back(self) -> None:
+    def test_multiple_declarators_are_tolerated(self) -> None:
         sources = [
             "export const a = () => { return 1; }, b = () => { return 2; };\n",
             "const a = 1\n, b = 2;\nexport function f() {}\n",
         ]
         for source in sources:
             with self.subTest(source=source):
-                action, content, reason = outline_content(Path("example.js"), source)
-                self.assertEqual(action, "included")
-                self.assertEqual(content, source)
-                self.assertIn("parse failed", reason)
+                _, content, reason = outline_content(Path("example.js"), source)
+                self.assertNotIn("parse failed", reason or "")
+                self.assertTrue(content)
 
-    def test_multiline_arrow_falls_back_instead_of_dropping_it(self) -> None:
+    def test_multiline_arrow_is_outlined(self) -> None:
         source = "const before = 1;\nconst f =\n  (x) => {\n    return x;\n  };\nexport function other() {\n  console.log('body');\n}\n"
         action, content, reason = outline_content(Path("example.js"), source)
-        self.assertEqual(action, "included")
-        self.assertEqual(content, source)
-        self.assertIn("parse failed", reason)
+        self.assertEqual(action, "outline")
+        self.assertIn("(x) => { ... }", content)
+        self.assertNotIn("return x", content)
+        self.assertTrue(reason)
 
-    def test_nested_export_falls_back(self) -> None:
+    def test_nested_export_is_skipped(self) -> None:
         source = "if (condition) {\n  export function hidden() { return 1; }\n}\nexport function visible() {\n  console.log('body');\n}\n"
         action, content, reason = outline_content(Path("example.js"), source)
-        self.assertEqual(action, "included")
-        self.assertEqual(content, source)
-        self.assertIn("parse failed", reason)
+        self.assertEqual(action, "outline")
+        self.assertIn("export function visible() { ... }", content)
+        self.assertNotIn("hidden", content)
+        self.assertTrue(reason)
 
-    def test_unsupported_namespace_falls_back(self) -> None:
+    def test_namespace_is_skipped(self) -> None:
         source = "namespace Foo {\n  export function hidden() {}\n}\nexport function visible() {\n  console.log('body');\n}\n"
         action, content, reason = outline_content(Path("example.ts"), source)
-        self.assertEqual(action, "included")
-        self.assertEqual(content, source)
-        self.assertIn("parse failed", reason)
+        self.assertEqual(action, "outline")
+        self.assertIn("export function visible() { ... }", content)
+        self.assertNotIn("hidden", content)
+        self.assertTrue(reason)
 
-    def test_plain_variable_declaration_falls_back(self) -> None:
+    def test_plain_variable_is_skipped(self) -> None:
         source = "const value = 1;\nexport function visible() {\n  console.log('body');\n}\n"
         action, content, reason = outline_content(Path("example.js"), source)
-        self.assertEqual(action, "included")
-        self.assertEqual(content, source)
-        self.assertIn("parse failed", reason)
+        self.assertEqual(action, "outline")
+        self.assertIn("export function visible() { ... }", content)
+        self.assertNotIn("const value", content)
+        self.assertTrue(reason)
 
-    def test_default_export_expression_falls_back(self) -> None:
+    def test_default_export_expression_is_preserved(self) -> None:
         source = "export default defineConfig({ foo: true });\nexport function fun() {\n  console.log('body');\n}\n"
         action, content, reason = outline_content(Path("example.js"), source)
-        self.assertEqual(action, "included")
-        self.assertEqual(content, source)
-        self.assertIn("parse failed", reason)
+        self.assertEqual(action, "outline")
+        self.assertIn("export default defineConfig({ foo: true });", content)
+        self.assertIn("export function fun() { ... }", content)
+        self.assertNotIn("console.log", content)
+        self.assertTrue(reason)
 
     def test_generic_type_default(self) -> None:
         source = "export type Foo<T = string> = T;\nexport function fun() {\n  console.log('body');\n}\n"
@@ -282,7 +288,7 @@ export type ID = string;
         self.assertIn("export type Foo<T = string> = ...;", content)
         self.assertNotIn("console.log", content)
 
-    def test_multiline_imports_fall_back(self) -> None:
+    def test_multiline_imports_are_preserved(self) -> None:
         sources = [
             'import thing\nfrom "./thing";\nexport function fun() {\n  console.log("body");\n}\n',
             'import thing\nfrom\n"./thing";\nexport function fun() {\n  console.log("body");\n}\n',
@@ -294,9 +300,12 @@ export type ID = string;
         for source in sources:
             with self.subTest(source=source):
                 action, content, reason = outline_content(Path("example.js"), source)
-                self.assertEqual(action, "included")
-                self.assertEqual(content, source)
-                self.assertIn("parse failed", reason)
+                self.assertEqual(action, "outline")
+                self.assertIn("export function fun() { ... }", content)
+                self.assertIn("from", content)
+                self.assertIn("./thing", content)
+                self.assertNotIn("console.log", content)
+                self.assertNotIn("parse failed", reason or "")
 
     def test_conditional_python_import_falls_back(self) -> None:
         source = "if True:\n    import os\n\ndef fun() -> None:\n    print('body')\n"

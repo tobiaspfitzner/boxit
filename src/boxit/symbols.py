@@ -16,13 +16,15 @@ from .outline import (
     _DECL_RE,
     _contains_declaration_keyword,
     _delimiter_info,
-    _find_arrow,
+    _find_arrow_outline,
     _find_top_level,
+    _find_type_assignment_outline,
     _has_jsx,
-    _has_top_level_comma,
+    _has_top_level_comma_outline,
     _import_export_end,
     _keyword_at,
     _mask_js,
+    _outline_statement_end,
     _static_import,
     _skip_space,
     _statement_end,
@@ -56,6 +58,20 @@ _NON_METHOD_WORDS = {"if", "for", "while", "switch", "catch", "with", "return", 
 
 def _tokens(chars: int) -> int:
     return (chars + 3) // 4
+
+
+class _RelativeDepths:
+    __slots__ = ("depths", "base")
+
+    def __init__(self, depths: list[int], base: int):
+        self.depths = depths
+        self.base = base
+
+    def __getitem__(self, index: int) -> int:
+        return self.depths[index] - self.base
+
+    def __len__(self) -> int:
+        return len(self.depths)
 
 
 def _python_symbols(text: str, relative_path: str, focus: tuple[str, ...]) -> list[Symbol]:
@@ -176,14 +192,22 @@ def _js_arrow(
     match: re.Match[str],
     pairs: dict[int, int],
     depths: list[int],
-) -> tuple[int, int, int]:
-    arrow = _find_arrow(masked, match.end(), depths)
-    if arrow < 0:
-        raise ValueError("unsupported variable declaration")
-    if _has_top_level_comma(masked, match.end(), arrow, depths):
+) -> tuple[int, int, int] | None:
+    statement_end = _outline_statement_end(
+        masked, depths, match.start(), match.end(), "variable"
+    )
+    if _has_top_level_comma_outline(masked, match.end(), statement_end, depths):
         raise ValueError("multiple declarators are unsupported")
+    assignment = _find_type_assignment_outline(
+        masked, match.end(), statement_end, depths
+    )
+    if assignment < 0:
+        return None
+    arrow = _find_arrow_outline(masked, assignment + 1, statement_end, depths)
+    if arrow < 0:
+        return None
     body = _skip_space(masked, arrow + 2)
-    if body >= len(masked) or masked[body] != "{":
+    if body >= statement_end or masked[body] != "{":
         raise ValueError("expression arrow body is unsupported")
     if body not in pairs:
         raise ValueError("unbalanced arrow body")
@@ -192,7 +216,7 @@ def _js_arrow(
     if end < len(masked) and masked[end] == ";":
         end += 1
     next_index = _skip_space(masked, end)
-    if next_index < len(masked) and masked[next_index] == ",":
+    if next_index < statement_end and masked[next_index] == ",":
         raise ValueError("multiple declarators are unsupported")
     return body + 1, closing, end
 
@@ -212,11 +236,15 @@ def _js_symbols(text: str, relative_path: str, focus: tuple[str, ...]) -> list[S
         parent: str,
         ancestor_focus: bool,
         class_scope: bool,
+        depth: int = 0,
     ) -> list[Symbol]:
+        # shortcut: symbol nesting beyond 100 levels falls back to full text.
+        if depth > 100:
+            raise ValueError("symbol nesting too deep")
         if start >= end:
             return []
         base_depth = depths[start]
-        relative_depths = [depth - base_depth for depth in depths]
+        relative_depths = _RelativeDepths(depths, base_depth)
         symbols: list[Symbol] = []
         index = start
         while index < end:
@@ -255,12 +283,13 @@ def _js_symbols(text: str, relative_path: str, focus: tuple[str, ...]) -> list[S
                 index = _statement_end(masked, index, relative_depths)
                 continue
             if kind in {"const", "let", "var"}:
-                if _find_arrow(masked, match.end(), relative_depths) < 0:
-                    index = _statement_end(masked, index, relative_depths)
+                parsed_arrow = _js_arrow(masked, match, pairs, relative_depths)
+                if parsed_arrow is None:
+                    index = _outline_statement_end(
+                        masked, relative_depths, index, match.end(), "variable"
+                    )
                     continue
-                body_start, body_end, symbol_end = _js_arrow(
-                    masked, match, pairs, relative_depths
-                )
+                body_start, body_end, symbol_end = parsed_arrow
                 short_name = _declaration_name(text, match, kind)
             else:
                 parsed = _js_callable(masked, match, kind, pairs, relative_depths)
@@ -281,6 +310,7 @@ def _js_symbols(text: str, relative_path: str, focus: tuple[str, ...]) -> list[S
                 name,
                 ancestor_focus or own_focus,
                 kind == "class",
+                depth + 1,
             )
             focused = ancestor_focus or own_focus or any(child.focused for child in children)
             symbols.append(

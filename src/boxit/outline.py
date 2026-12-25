@@ -6,6 +6,8 @@ import re
 import textwrap
 from pathlib import Path
 
+from .js_lexer import mask_js
+
 JS_TS_SUFFIXES = frozenset({".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"})
 OUTLINE_SUFFIXES = frozenset({".py", *JS_TS_SUFFIXES})
 NOT_SHORTER_REASON = "fallback to full: processed output larger than or equal to original"
@@ -22,7 +24,8 @@ _OUTLINE_NODE_TYPES = (
 ) + ((ast.TypeAlias,) if hasattr(ast, "TypeAlias") else ())
 
 _DECL_RE = re.compile(
-    r"(?P<prefix>(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:abstract\s+|declare\s+)?)"
+    r"(?<![A-Za-z0-9_$.])"
+    r"(?P<prefix>(?:(?:export|default|async|abstract|declare)\s+)*)"
     r"(?P<kind>class|function|interface|type|const|let|var)\b"
 )
 
@@ -126,50 +129,64 @@ def _js_ts_outline(text: str, suffix: str) -> tuple[str, str, str | None]:
     source = text.removeprefix("\ufeff")
     try:
         masked = _mask_js(source)
-        if suffix in {".jsx", ".tsx"} and _has_jsx(masked):
-            raise ValueError("JSX requires full text")
         pairs, depths = _delimiter_info(masked)
         declarations: list[str] = []
+        has_declaration = False
+        if source.startswith("#!"):
+            end = 0
+            while end < len(source) and source[end] not in "\r\n\u2028\u2029":
+                end += 1
+            declarations.append(source[:end].strip())
         index = 0
         while index < len(source):
             if depths[index] != 0 or masked[index].isspace() or masked[index] == ";":
                 index += 1
                 continue
-            is_export = _keyword_at(masked, index, "export")
-            if _keyword_at(masked, index, "import") and _static_import(masked, index):
-                end = _import_export_end(masked, index, depths)
+            if _keyword_at(masked, index, "import") and _outline_static_import(masked, index):
+                end = _outline_import_export_end(masked, depths, index)
                 declarations.append(source[index:end].strip())
+                has_declaration = True
                 index = end
                 continue
-            if is_export:
-                next_index = _skip_space(masked, index + len("export"))
-                if next_index < len(masked) and masked[next_index] in "{*":
-                    end = _import_export_end(masked, index, depths)
-                    declarations.append(source[index:end].strip())
-                    index = end
-                    continue
-            match = _DECL_RE.match(masked, index)
-            if match is None:
-                if is_export:
-                    raise ValueError("unsupported export")
-                end = _statement_end(masked, index, depths)
-                if _contains_declaration_keyword(masked, index, end):
-                    raise ValueError("unsupported nested declaration")
-                index = end if end > index else index + 1
+            if _keyword_at(masked, index, "export") and _is_export_list(masked, index):
+                end = _outline_import_export_end(masked, depths, index)
+                declarations.append(source[index:end].strip())
+                has_declaration = True
+                index = end
                 continue
-            kind = match.group("kind")
-            if kind in {"const", "let", "var"}:
-                parsed = _arrow_declaration(source, masked, index, match, pairs, depths)
-            else:
-                parsed = _block_declaration(source, masked, index, match, kind, pairs, depths)
-            if parsed is None:
-                raise ValueError("unsupported declaration")
-            declaration, index = parsed
-            declarations.append(declaration)
+            match = _DECL_RE.match(masked, index)
+            if match is not None:
+                kind = match.group("kind")
+                if kind in {"const", "let", "var"}:
+                    parsed = _outline_variable_declaration(
+                        source, masked, index, match, pairs, depths
+                    )
+                else:
+                    parsed = _outline_block_declaration(
+                        source, masked, index, match, kind, pairs, depths
+                    )
+                if parsed is not None:
+                    declaration, index = parsed
+                    if declaration:
+                        declarations.append(declaration)
+                        has_declaration = True
+                    continue
+                end = _outline_statement_end(masked, depths, index)
+                index = max(end, index + 1)
+                continue
+            if _keyword_at(masked, index, "export"):
+                end = _outline_statement_end(masked, depths, index)
+                declaration = source[index:end].strip()
+                if declaration:
+                    declarations.append(declaration)
+                    has_declaration = True
+                index = max(end, index + 1)
+                continue
+            index += 1
     except (SyntaxError, ValueError, TypeError):
         return "included", text, PARSE_ERROR_REASON
 
-    if not declarations:
+    if not has_declaration:
         return "included", text, NO_DECLARATIONS_REASON
     outline = "\n".join(declarations)
     if len(outline) >= len(text):
@@ -177,7 +194,390 @@ def _js_ts_outline(text: str, suffix: str) -> tuple[str, str, str | None]:
     return "outline", outline, "JS/TS outline"
 
 
+def _outline_static_import(text: str, index: int) -> bool:
+    next_index = _skip_space(text, index + len("import"))
+    return next_index >= len(text) or text[next_index] not in "(."
+
+
+def _is_export_list(text: str, index: int) -> bool:
+    next_index = _skip_space(text, index + len("export"))
+    if _keyword_at(text, next_index, "type"):
+        next_index = _skip_space(text, next_index + len("type"))
+    return next_index < len(text) and text[next_index] in "{*"
+
+
+def _is_declaration_start(text: str, index: int) -> bool:
+    if index >= len(text):
+        return False
+    if _keyword_at(text, index, "import") and _outline_static_import(text, index):
+        return True
+    if _keyword_at(text, index, "export"):
+        return True
+    return _DECL_RE.match(text, index) is not None
+
+
+def _skip_masked_string(text: str, index: int) -> int:
+    quote = text[index]
+    index += 1
+    while index < len(text) and text[index] != quote:
+        index += 1
+    return min(index + 1, len(text))
+
+
+def _outline_import_export_end(text: str, depths: list[int], start: int) -> int:
+    index = start
+    module_string = False
+    export_list_closed = False
+    is_export = _keyword_at(text, start, "export")
+    while index < len(text):
+        if depths[index] == 0 and text[index] == ";":
+            return index + 1
+        if depths[index] == 0 and text[index] in "'\"":
+            module_string = True
+            index = _skip_masked_string(text, index)
+            continue
+        if is_export and text[index] == "}" and depths[index] == 1:
+            export_list_closed = True
+        if depths[index] == 0 and text[index] in "\r\n\u2028\u2029":
+            next_index = _skip_space(text, index + 1)
+            next_word = _word_at(text, next_index)
+            previous_word = _previous_word(text, start, index)
+            if (
+                next_word in _CLAUSE_WORDS | {"default"}
+                and not _followed_by_call(text, next_index)
+            ) or (
+                previous_word in _CLAUSE_WORDS | {"default"}
+                and not _previous_word_followed_by_call(text, start, index)
+            ):
+                index += 1
+                continue
+            if module_string or export_list_closed:
+                return index
+            if _is_declaration_start(text, next_index):
+                return index
+        index += 1
+    return len(text)
+
+
+_WORD_RE = re.compile(r"[A-Za-z_$][\w$]*")
+
+
+def _word_at(text: str, index: int) -> str:
+    match = _WORD_RE.match(text, index)
+    return match.group(0) if match else ""
+
+
+def _previous_significant(text: str, start: int, end: int) -> str:
+    index = end - 1
+    while index >= start and text[index].isspace():
+        index -= 1
+    return text[index] if index >= start else ""
+
+
+def _previous_word(text: str, start: int, end: int) -> str:
+    index = end - 1
+    while index >= start and text[index].isspace():
+        index -= 1
+    word_end = index + 1
+    while index >= start and (text[index].isalnum() or text[index] in "_$"):
+        index -= 1
+    return text[index + 1 : word_end] if word_end > index + 1 else ""
+
+
+_BINARY_WORDS = {"extends", "implements", "instanceof", "in", "of"}
+_CLAUSE_WORDS = {"from", "as", "with", "assert"}
+
+
+def _followed_by_call(text: str, index: int) -> bool:
+    end = index
+    while end < len(text) and (text[end].isalnum() or text[end] in "_$"):
+        end += 1
+    end = _skip_space(text, end)
+    return end < len(text) and text[end] == "("
+
+
+def _previous_word_followed_by_call(text: str, start: int, end: int) -> bool:
+    index = end - 1
+    while index >= start and text[index].isspace():
+        index -= 1
+    word_end = index + 1
+    while index >= start and (text[index].isalnum() or text[index] in "_$"):
+        index -= 1
+    if word_end <= index + 1:
+        return False
+    following = _skip_space(text, word_end)
+    return following < len(text) and text[following] == "("
+
+
+_HEADER_WORDS = {
+    "export",
+    "default",
+    "async",
+    "abstract",
+    "declare",
+    "function",
+    "class",
+    "interface",
+    "const",
+    "let",
+    "var",
+    "type",
+    "extends",
+    "implements",
+    "instanceof",
+    "in",
+    "of",
+}
+
+
+def _newline_continues(
+    text: str,
+    start: int,
+    index: int,
+    next_index: int,
+    declaration_kind: str | None,
+) -> bool:
+    previous = _previous_significant(text, start, index)
+    following = text[next_index] if next_index < len(text) else ""
+    if previous in "=([{,?:;+-*/%&|!~<>":
+        return True
+    if following in "+-" and next_index + 1 < len(text) and text[next_index + 1] == following:
+        return False
+    if following == "!" and next_index + 1 < len(text) and text[next_index + 1] == "=":
+        return True
+    if following in ("(", "[", "=", "+", "-", "*", "/", "%", "&", "|", "?", "<", ">", ":", ".", "`"):
+        return True
+    if following == "{" and declaration_kind in {"class", "interface", "function"}:
+        return True
+    previous_word = _previous_word(text, start, index)
+    if previous_word in _HEADER_WORDS | {"return", "throw", "case", "else", "do", "in", "of", "yield", "await"}:
+        return True
+    next_word = _word_at(text, next_index)
+    if next_word in _BINARY_WORDS:
+        return True
+    return next_word == "as" and not _followed_by_call(text, next_index)
+
+
+def _outline_statement_end(
+    text: str,
+    depths: list[int],
+    start: int,
+    header_end: int | None = None,
+    declaration_kind: str | None = None,
+) -> int:
+    index = start
+    while index < len(text):
+        if depths[index] == 0 and text[index] == ";":
+            return index + 1
+        if depths[index] == 0 and text[index] in "\r\n\u2028\u2029":
+            next_index = _skip_space(text, index + 1)
+            previous_word = _previous_word(text, start, index)
+            if (header_end is not None and index < header_end) or previous_word in _HEADER_WORDS:
+                index += 1
+                continue
+            if _is_declaration_start(text, next_index):
+                return index
+            if _newline_continues(text, start, index, next_index, declaration_kind):
+                index += 1
+                continue
+            return index
+        index += 1
+    return len(text)
+
+
+def _find_header_char(
+    text: str, start: int, char: str, depths: list[int], end: int
+) -> int:
+    for index in range(start, end):
+        if depths[index] == 0 and text[index] == char:
+            return index
+        if depths[index] == 0 and text[index] == ";":
+            return -1
+    return -1
+
+
+def _find_header_braces(
+    text: str, start: int, depths: list[int], end: int
+) -> list[int]:
+    found: list[int] = []
+    angle_depth = 0
+    for index in range(start, end):
+        if depths[index] != 0:
+            continue
+        char = text[index]
+        if char == "<":
+            angle_depth += 1
+        elif char == ">" and angle_depth > 0:
+            angle_depth -= 1
+        elif char == "{" and angle_depth == 0:
+            found.append(index)
+        elif char == ";" and angle_depth == 0:
+            break
+    return found
+
+
+def _has_type_operator(text: str) -> bool:
+    angle_depth = 0
+    for index, char in enumerate(text):
+        if char == "<":
+            angle_depth += 1
+        elif char == ">" and angle_depth > 0:
+            angle_depth -= 1
+        elif angle_depth == 0 and (
+            char in "&|?" or _keyword_at(text, index, "extends")
+        ):
+            return True
+    return False
+
+
+def _find_class_body_brace(
+    text: str, start: int, depths: list[int], end: int
+) -> int:
+    found = -1
+    for index in range(start, end):
+        if depths[index] == 0 and text[index] == "{":
+            found = index
+    return found
+
+
+def _find_arrow_outline(text: str, start: int, end: int, depths: list[int]) -> int:
+    for index in range(start, end - 1):
+        if depths[index] == 0 and text[index] == ";":
+            return -1
+        if depths[index] == 0 and text.startswith("=>", index):
+            return index
+    return -1
+
+
+def _has_top_level_comma_outline(text: str, start: int, end: int, depths: list[int]) -> bool:
+    angle_depth = 0
+    for index in range(start, end):
+        if depths[index] != 0:
+            continue
+        char = text[index]
+        if char == "<":
+            angle_depth += 1
+        elif char == ">" and angle_depth > 0:
+            angle_depth -= 1
+        elif char == "," and angle_depth == 0:
+            return True
+    return False
+
+
+def _find_type_assignment_outline(
+    text: str, start: int, end: int, depths: list[int]
+) -> int:
+    angle_depth = 0
+    assignments: list[int] = []
+    index = start
+    while index < end:
+        if depths[index] != 0:
+            index += 1
+            continue
+        if text.startswith("=>", index):
+            index += 2
+            continue
+        char = text[index]
+        if char == "<":
+            angle_depth += 1
+        elif char == ">" and angle_depth > 0:
+            angle_depth -= 1
+        elif char == "=" and angle_depth == 0:
+            assignments.append(index)
+        index += 1
+    return assignments[0] if len(assignments) == 1 else -1
+
+
+def _outline_block_declaration(
+    source: str,
+    masked: str,
+    start: int,
+    match: re.Match[str],
+    kind: str,
+    pairs: dict[int, int],
+    depths: list[int],
+) -> tuple[str, int] | None:
+    statement_end = _outline_statement_end(
+        masked, depths, start, match.end(), kind
+    )
+    if kind in {"class", "interface"}:
+        opening = _find_class_body_brace(masked, match.end(), depths, statement_end)
+        if opening < 0 or opening not in pairs:
+            return None
+        end = pairs[opening] + 1
+        if end < len(masked) and masked[end] == ";":
+            end += 1
+        return source[start:opening].rstrip() + " { ... }", end
+
+    if kind == "function":
+        opening_paren = _find_header_char(masked, match.end(), "(", depths, statement_end)
+        if opening_paren < 0 or opening_paren not in pairs:
+            return None
+        after_params = pairs[opening_paren] + 1
+        candidates = _find_header_braces(masked, after_params, depths, statement_end)
+        if not candidates:
+            return source[start:statement_end].strip(), statement_end
+        opening = candidates[-1]
+        header = masked[after_params:opening]
+        type_signature = len(candidates) == 1 and (
+            "declare" in match.group("prefix")
+            or re.match(r"\s*:\s*\{", masked[after_params : opening + 1])
+            or _has_type_operator(header)
+        )
+        if type_signature:
+            return source[start:statement_end].strip(), statement_end
+        end = pairs[opening] + 1
+        if end < len(masked) and masked[end] == ";":
+            end += 1
+        return source[start:opening].rstrip() + " { ... }", end
+
+    if kind == "type":
+        equals = _find_type_assignment_outline(masked, match.end(), statement_end, depths)
+        if equals < 0:
+            return source[start:statement_end].strip(), statement_end
+        return source[start : equals + 1].rstrip() + " ...;", statement_end
+    return None
+
+
+def _outline_variable_declaration(
+    source: str,
+    masked: str,
+    start: int,
+    match: re.Match[str],
+    pairs: dict[int, int],
+    depths: list[int],
+) -> tuple[str, int] | None:
+    statement_end = _outline_statement_end(
+        masked, depths, start, match.end(), "variable"
+    )
+    if _has_top_level_comma_outline(masked, match.end(), statement_end, depths):
+        return source[start:statement_end].strip(), statement_end
+    equals = _find_type_assignment_outline(masked, match.end(), statement_end, depths)
+    prefix = match.group("prefix")
+    exported = "export" in prefix or "declare" in prefix
+    if equals < 0:
+        if not exported:
+            return None, statement_end
+        return source[start:statement_end].strip(), statement_end
+
+    arrow = _find_arrow_outline(masked, equals + 1, statement_end, depths)
+    if arrow >= 0:
+        body = _skip_space(masked, arrow + 2)
+        if body < statement_end and masked[body] == "{" and body in pairs:
+            end = pairs[body] + 1
+            if end < len(masked) and masked[end] == ";":
+                end += 1
+            return source[start : arrow + 2].rstrip() + " { ... }", end
+        return source[start : arrow + 2].rstrip() + " ...;", statement_end
+
+    if not exported:
+        return None, statement_end
+    return source[start : equals + 1].rstrip() + " ...;", statement_end
+
+
 def _keyword_at(text: str, index: int, keyword: str) -> bool:
+    if index > 0 and (text[index - 1].isalnum() or text[index - 1] in "_$."):
+        return False
     if not text.startswith(keyword, index):
         return False
     end = index + len(keyword)
@@ -207,12 +607,7 @@ def _statement_end(text: str, start: int, depths: list[int]) -> int:
 
 
 def _import_export_end(text: str, start: int, depths: list[int]) -> int:
-    for index in range(start, len(text)):
-        if depths[index] == 0 and text[index] == ";":
-            return index + 1
-        if depths[index] == 0 and text[index] in "\r\n":
-            raise ValueError("multiline import/export is unsupported")
-    return len(text)
+    return _outline_import_export_end(text, depths, start)
 
 
 def _delimiter_info(text: str) -> tuple[dict[int, int], list[int]]:
@@ -412,45 +807,7 @@ def _contains_declaration_keyword(text: str, start: int, end: int) -> bool:
 
 
 def _mask_js(text: str) -> str:
-    masked = list(text)
-    index = 0
-    previous_char = ""
-    current_word = ""
-    while index < len(text):
-        if text.startswith("//", index):
-            end = text.find("\n", index + 2)
-            if end < 0:
-                end = len(text)
-            _blank(masked, index, end)
-            index = end
-            continue
-        if text.startswith("/*", index):
-            end = text.find("*/", index + 2)
-            if end < 0:
-                raise ValueError("unterminated block comment")
-            _blank(masked, index, end + 2)
-            index = end + 2
-            continue
-        if text[index] in "'\"`":
-            start = index
-            index = _mask_quoted(text, masked, index)
-            previous_char = text[index - 1] if index > start else text[start]
-            current_word = ""
-            continue
-        if text[index] == "/" and _regex_allowed(previous_char, current_word):
-            index = _mask_regex(text, masked, index)
-            previous_char = "/"
-            current_word = ""
-            continue
-        char = text[index]
-        if char.isalnum() or char in "_$":
-            current_word += char
-            previous_char = char
-        elif not char.isspace():
-            previous_char = char
-            current_word = ""
-        index += 1
-    return "".join(masked)
+    return mask_js(text)
 
 
 def _blank(masked: list[str], start: int, end: int) -> None:
