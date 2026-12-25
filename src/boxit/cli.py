@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
+from . import __version__
 from .budget import parse_budget, parse_focus
 from .config import load_config
 from .packager import CODE_MODES, DATA_MODES, PackStats, pack_project
@@ -25,6 +26,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="boxit",
         description="Pack the current project or a selected folder into AI-readable XML text.",
+    )
+    parser.add_argument(
+        "--version",
+        action="store_true",
+        help="show version and exit",
     )
     parser.add_argument(
         "command",
@@ -170,6 +176,9 @@ def _run_pack(
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(argv) if argv is not None else sys.argv[1:]
     args = _build_parser().parse_args(arguments)
+    if args.version:
+        print(f"boxit {__version__}")
+        return 0
     return _run_pack(
         args.quelle,
         args.output,

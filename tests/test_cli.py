@@ -44,6 +44,12 @@ class CliTests(unittest.TestCase):
                 return None if content is None else content.text or ""
         self.fail(f"file not found: {path}")
 
+    def test_version_flag(self) -> None:
+        result, stdout, stderr = self.run_cli(["--version"])
+        self.assertEqual(result, 0)
+        self.assertEqual(stdout.strip(), "boxit 0.5.0")
+        self.assertEqual(stderr, "")
+
     def test_no_arguments_uses_current_folder_and_config(self) -> None:
         self.write(
             "data.json",
