@@ -160,8 +160,29 @@ Formatted for readability; the actual export is UTF-8 XML:
 ```bash
 uv sync
 uv run python -m unittest discover -s tests -v
-uv run python -m compileall -q src tests
+uv run python -m compileall -q src tests benchmarks
 ```
+
+### Benchmarking
+
+The standalone benchmark uses only the Python standard library and the existing `boxit` API. Its five-file synthetic fixture supports fast offline regression checks:
+
+```bash
+uv run python benchmarks/bench.py run benchmarks/fixture_mini \
+  --modes full,outline,budget-120k,focus-outline \
+  --save .bench/run.json --report-md .bench/report.md
+uv run python benchmarks/bench.py compare .bench/before.json .bench/after.json
+```
+
+The default modes are `full,outline`; additional modes are comma-separated. Ebene A is fully offline. `symbol-summarize` without `--qa` is reported as `ai_opt_in_required` and makes no request. Optional Ebene-B QA is strictly opt-in:
+
+```bash
+uv run python benchmarks/bench.py run <target_dir> --modes full,outline \
+  --qa .bench/qa.json --model llama3.2 --endpoint http://127.0.0.1:11434/v1 \
+  --max-context-tokens 128000 --judge --report-md .bench/qa-report.md
+```
+
+`--model` is required with `--qa`; the API key is read only from `BOXIT_AI_API_KEY`. QA scores are based on case-insensitive `must_mention` matches, with an optional separate 0/1/2 judge score. Overall values are means across evaluated modes. Modes above the context limit are marked `context_exceeded`. Local QA sets, snapshots, and reports belong under `.bench/`, which is gitignored.
 
 ## License
 

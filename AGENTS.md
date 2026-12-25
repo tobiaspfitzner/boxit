@@ -11,7 +11,7 @@ Lokales Python-CLI `boxit` (Release 0.2), das einen Projektordner mit gemischten
 - Projekt-Config: `.boxit/config.toml`
 - Globale Installation: `uv tool install --reinstall .`
 - Tests: `uv run python -m unittest discover -s tests -v`
-- Syntaxcheck: `uv run python -m compileall -q src tests`
+- Syntaxcheck: `uv run python -m compileall -q src tests benchmarks`
 - Token-Report: `boxit --report` (Top 5; automatisch über 50.000 verarbeitete Tokens, Warnung über 150.000)
 - Code-Outline: `boxit --code-mode outline` oder `[pack] code_mode = "outline"`; Default `full`, CLI hat Vorrang.
 - Budget/Fokus: `boxit --budget 120k --focus export,chart`; `k` bedeutet 1000 Tokens, Focus-Matching ist case-insensitive.

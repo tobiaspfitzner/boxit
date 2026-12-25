@@ -227,3 +227,4 @@ __marimo__/
 .DS_Store
 boxit.txt
 bundle.txt
+.bench/
