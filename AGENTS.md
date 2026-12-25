@@ -12,6 +12,8 @@ Lokales Python-CLI `boxit` (Release 0.2), das einen Projektordner mit gemischten
 - Globale Installation: `uv tool install --reinstall .`
 - Tests: `uv run python -m unittest discover -s tests -v`
 - Syntaxcheck: `uv run python -m compileall -q src tests`
+- CI: `.github/workflows/ci.yml` für Pushs auf `main` und Pull Requests
+- Release: `.github/workflows/release.yml` für Tags `v*.*.*`; Tag muss zur Version in `pyproject.toml` passen
 - Kein separates Lint-Tool; der Syntaxcheck bleibt der minimale statische Check.
 
 ## Harte Constraints
@@ -32,6 +34,7 @@ Lokales Python-CLI `boxit` (Release 0.2), das einen Projektordner mit gemischten
 - `auto-commit` für Arbeitsstände; Push nur nach ausdrücklicher Freigabe.
 - Keine Secrets oder restricted Datasets committen.
 - Repository: Git mit Remote `origin` auf `https://github.com/tobiaspfitzner/boxit.git`, Branch `main`.
+- Tags und Pushes nur nach ausdrücklicher Freigabe; Releases enthalten Wheel und sdist.
 
 ## Aktiver Workflow
 - `feature` für spätere Änderungen: minimaler Plan, Freigabe, Implementation, Tests und Review.

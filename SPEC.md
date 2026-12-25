@@ -99,6 +99,13 @@ Parserfehler neuer Formate werden wie PDF-Fehler als Warnung und `<placeholder>`
 7. Große JSON-Arrays werden auf 100 rekursiv untersuchte Elemente begrenzt und als gekürzt markiert.
 8. `uv run python -m unittest discover -s tests -v` und der Syntaxcheck sind erfolgreich.
 
-## 7. Roadmap
+## 7. CI und Release
+
+- `.github/workflows/ci.yml` läuft bei Pushs auf `main` und Pull Requests: uv-Sync mit Lockfile, Syntaxcheck, vollständige Tests und `uv build`.
+- `.github/workflows/release.yml` läuft bei Tags `v*.*.*`: Der Tag muss zur Version in `pyproject.toml` passen; Tests und Build wiederholen sich vor dem Release.
+- Das Release-Job hat nur `contents: write` und verwendet `GITHUB_TOKEN`; es erstellt das GitHub-Release mit Wheel, sdist und generierten Notes.
+- Tags und Pushes erfolgen nur nach ausdrücklicher Freigabe; kein Force-Push und kein Überschreiben bestehender Tags.
+
+## 8. Roadmap
 
 Später optional: ein ausschließlich lokales LLM kann sehr große Dokumente oder das erzeugte Export zusammenfassen. Diese Funktion erhält einen eigenen Implementationsplan und verursacht keinen Netzwerkverkehr.
