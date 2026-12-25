@@ -63,6 +63,7 @@ EXPORT_NAME_RE = re.compile(
     r"^\s*([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?\s*$"
 )
 PY_DECL_RE = re.compile(r"(?m)^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)")
+IDENTIFIER_RE = re.compile(r"[\w$]+")
 
 
 def _nonnegative_int(value: str) -> int:
@@ -271,12 +272,18 @@ def _symbol_names(files_root: ET.Element | None) -> set[str]:
 def _retention(content_text: str, names: set[str]) -> float:
     if not names:
         return 100.0
-    patterns = [
-        re.compile(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])")
-        for name in names
-    ]
-    retained = sum(pattern.search(content_text) is not None for pattern in patterns)
-    return round(retained / len(patterns) * 100, 2)
+    tokens = set(IDENTIFIER_RE.findall(content_text))
+    retained = 0
+    fallbacks = []
+    for name in names:
+        if IDENTIFIER_RE.fullmatch(name):
+            retained += name in tokens
+        else:
+            fallbacks.append(
+                re.compile(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])")
+            )
+    retained += sum(pattern.search(content_text) is not None for pattern in fallbacks)
+    return round(retained / len(names) * 100, 2)
 
 
 def _completion_url(endpoint: str) -> str:

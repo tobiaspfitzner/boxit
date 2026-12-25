@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from time import perf_counter
 from unittest.mock import patch
 
 
@@ -338,6 +339,19 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(bench._retention("alphabet", {"alpha"}), 0.0)
         self.assertEqual(bench._retention("alpha2", {"alpha"}), 0.0)
         self.assertEqual(bench._retention("obj.alpha", {"alpha"}), 100.0)
+        self.assertEqual(bench._retention("obj.Class.method", {"Class.method"}), 100.0)
+        self.assertEqual(bench._retention("obj.Class.methodology", {"Class.method"}), 0.0)
+
+    def test_retention_large_text_is_linear(self) -> None:
+        names = {f"symbol_{index}" for index in range(1000)}
+        unit = "lorem ipsum dolor sit amet "
+        content = (unit * (2_000_000 // len(unit) + 1))[:2_000_000]
+        content += " " + " ".join(f"symbol_{index}" for index in range(0, 1000, 2))
+        started = perf_counter()
+        result = bench._retention(content, names)
+        elapsed = perf_counter() - started
+        self.assertEqual(result, 50.0)
+        self.assertLess(elapsed, 0.5, f"retention took {elapsed:.3f}s")
 
     def test_judge_failure_keeps_base_qa_score(self) -> None:
         question = {
