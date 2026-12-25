@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .config import load_config
-from .packager import DATA_MODES, PackStats, pack_project
+from .packager import CODE_MODES, DATA_MODES, PackStats, pack_project
 
 
 def _non_negative_int(value: str) -> int:
@@ -64,6 +64,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="show the five files with the highest estimated token counts",
     )
+    parser.add_argument(
+        "--code-mode",
+        choices=sorted(CODE_MODES),
+        default=None,
+        help="code outline handling (default: project config or full)",
+    )
     return parser
 
 
@@ -91,6 +97,7 @@ def _run_pack(
     sample_size: int | None = None,
     use_gitignore: bool = True,
     report: bool = False,
+    code_mode: str | None = None,
 ) -> int:
     try:
         source_path = (source or Path.cwd()).expanduser()
@@ -111,6 +118,7 @@ def _run_pack(
             use_gitignore=use_gitignore,
             exclude=config.exclude,
             stats=stats,
+            code_mode=config.code_mode if code_mode is None else code_mode,
         )
     except (OSError, ValueError) as exc:
         print(f"boxit: error: {exc}", file=sys.stderr)
@@ -132,6 +140,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.sample_size,
         use_gitignore=not args.no_gitignore,
         report=args.report,
+        code_mode=args.code_mode,
     )
 
 

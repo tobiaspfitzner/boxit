@@ -5,7 +5,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .packager import (
+    CODE_MODES,
     DATA_MODES,
+    DEFAULT_CODE_MODE,
     DEFAULT_OVERWRITE,
     DEFAULT_SAMPLE_SIZE,
     OVERWRITE_MODES,
@@ -22,6 +24,7 @@ class PackConfig:
     sample_size: int = DEFAULT_SAMPLE_SIZE
     overwrite: str = DEFAULT_OVERWRITE
     exclude: tuple[str, ...] = ()
+    code_mode: str = DEFAULT_CODE_MODE
 
 
 def load_config(project_root: Path) -> PackConfig:
@@ -42,7 +45,14 @@ def load_config(project_root: Path) -> PackConfig:
     pack = data.get("pack", {})
     if not isinstance(pack, dict):
         raise ValueError("[pack] must be a TOML table")
-    unknown = set(pack) - {"output", "data_mode", "sample_size", "overwrite", "exclude"}
+    unknown = set(pack) - {
+        "output",
+        "data_mode",
+        "sample_size",
+        "overwrite",
+        "exclude",
+        "code_mode",
+    }
     if unknown:
         raise ValueError(f"unknown [pack] config keys: {', '.join(sorted(unknown))}")
 
@@ -57,6 +67,9 @@ def load_config(project_root: Path) -> PackConfig:
     if not isinstance(overwrite, str) or overwrite not in OVERWRITE_MODES:
         raise ValueError(f"invalid overwrite mode: {overwrite}")
     exclude = _exclude_value(pack.get("exclude", []))
+    code_mode = pack.get("code_mode", DEFAULT_CODE_MODE)
+    if not isinstance(code_mode, str) or code_mode not in CODE_MODES:
+        raise ValueError(f"invalid code_mode: {code_mode}")
 
     return PackConfig(
         output=output,
@@ -64,6 +77,7 @@ def load_config(project_root: Path) -> PackConfig:
         sample_size=sample_size,
         overwrite=overwrite,
         exclude=exclude,
+        code_mode=code_mode,
     )
 
 

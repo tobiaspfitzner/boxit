@@ -13,6 +13,7 @@ Lokales Python-CLI `boxit` (Release 0.2), das einen Projektordner mit gemischten
 - Tests: `uv run python -m unittest discover -s tests -v`
 - Syntaxcheck: `uv run python -m compileall -q src tests`
 - Token-Report: `boxit --report` (Top 5; automatisch über 50.000 verarbeitete Tokens, Warnung über 150.000)
+- Code-Outline: `boxit --code-mode outline` oder `[pack] code_mode = "outline"`; Default `full`, CLI hat Vorrang.
 - CI: `.github/workflows/ci.yml` für Pushs auf `main` und Pull Requests
 - Release: `.github/workflows/release.yml` für Tags `v*.*.*`; Tag muss zur Version in `pyproject.toml` passen
 - Kein separates Lint-Tool; der Syntaxcheck bleibt der minimale statische Check.
@@ -31,6 +32,7 @@ Lokales Python-CLI `boxit` (Release 0.2), das einen Projektordner mit gemischten
 - Nur vollständig valide frühere `boxit`-Exporte ersetzen; CR/CRLF-Inhalte bleiben beim XML-Parsen erhalten.
 - Clean Break: `.bundle/config.toml` und `bundle.txt` bleiben unverändert und werden vom Scan ausgeschlossen.
 - JSON-Array-Schema-Inference auf 100 Elemente begrenzen; bei Kürzung `schema_truncated=true`.
+- Outline nur für Python und `.js`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.jsx`; `.mts`/`.cts` und andere Textdateien bleiben full. Parse-Fehler, unsupported Syntax (inklusive multiline Import-/Export-Anweisungen) oder nicht kürzere Outlines fallen auf den Originaltext zurück.
 
 ## Git
 - `auto-commit` für Arbeitsstände; Push nur nach ausdrücklicher Freigabe.

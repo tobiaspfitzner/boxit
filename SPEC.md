@@ -12,12 +12,13 @@ Nicht Teil des MVP: Uploads, API-Aufrufe, Base64-Binärpayloads und lokale LLM-Z
 
 ```text
 boxit
-boxit pack [<quelle>] [-o <ziel.txt>] [--data-mode full|schema|schema+sample] [--sample-size N] [--no-gitignore] [--report]
+boxit pack [<quelle>] [-o <ziel.txt>] [--data-mode full|schema|schema+sample] [--sample-size N] [--no-gitignore] [--report] [--code-mode full|outline]
 ```
 
 - Ohne Argumente packt `boxit` den aktuellen Ordner und schreibt standardmäßig `./boxit.txt` dorthin.
 - `boxit pack` akzeptiert dieselben Defaults. Explizite CLI-Optionen haben Vorrang vor der Projekt-Config.
 - `--no-gitignore` deaktiviert nur die projektlocale `.gitignore`; harte Excludes bleiben aktiv.
+- `--code-mode full|outline` steuert Source-Outlines; Default `full`, explizite CLI-Option hat Vorrang vor `[pack] code_mode`. Multiline Import-/Export-Anweisungen werden als unsupported behandelt und auf den Originaltext zurückfallen.
 - `--report` zeigt nach der Token-Zeile die Top 5 inhaltshaltiger Dateien nach `est_tokens`. Der Report erscheint auch automatisch bei strikt mehr als 50.000 verarbeiteten Gesamt-Tokens. Bei strikt mehr als 150.000 verarbeiteten Tokens wird eine Warnung über mögliche Kontextfenster-Überschreitung auf stderr ausgegeben.
 - Projektspezifische Defaults stehen in `.boxit/config.toml`:
 
@@ -25,6 +26,7 @@ boxit pack [<quelle>] [-o <ziel.txt>] [--data-mode full|schema|schema+sample] [-
 [pack]
 output = "boxit.txt"
 data_mode = "schema+sample"
+code_mode = "full"
 sample_size = 100
 overwrite = "previous" # oder "error"
 exclude = ["temporary/", "*.log"]
@@ -54,7 +56,7 @@ Schematisches Beispiel (verkürzt):
 ```
 
 - Nach jedem `<entry>` im `<manifest>` steht ein Zeilenumbruch; `<content>`-Blöcke werden nicht umformatiert.
-- `<manifest>` enthält pro Datei `path`, `media_type`, `size`, `sha256`, `action`, optional `reason`, `est_tokens` und `est_tokens_original`.
+- `<manifest>` enthält pro Datei `path`, `media_type`, `size`, `sha256`, `action`, optional `reason`, `est_tokens` und `est_tokens_original`. Erfolgreiche Source-Outlines verwenden `action="outline"` und einen deterministic reason; Fallbacks verwenden `action="included"`.
 - `est_tokens` schätzt den finalen verarbeiteten Content; `est_tokens_original` schätzt den Originalinhalt. Beide verwenden grob `Zeichen / 4`, aufgerundet.
 - Für Textdateien zählen Originalzeichen; für Binärdateien dient die Originalbytegröße als grobe Proxy-Schätzung. Secrets und übersprungene Dateien haben keinen Originalwert.
 - `<file>`-Elemente enthalten `<content>`, `<metadata>` für Binärdateien oder einen gekennzeichneten `<placeholder>` für Ausschlüsse und Fehler.
@@ -64,7 +66,7 @@ Schematisches Beispiel (verkürzt):
 
 | Typ | v0.2-Verhalten |
 |---|---|
-| Code und Text | Volltext aufnehmen, XML-escapen. TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`) verwendet `text/typescript`. |
+| Code und Text | Volltext aufnehmen, XML-escapen. TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`) verwendet `text/typescript`. Unter `code_mode=outline` werden Python via `ast` und JS/TS via deterministischem Subset-Scanner für `.js`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.jsx` gekürzt; Parse-Fehler, unsupported Syntax oder nicht kürzere Outlines fallen auf den Originaltext zurück. `.mts`/`.cts` und andere generische Textdateien bleiben full. |
 | JSON | Schema/Struktur und je nach Modus vollständige Daten, nur Schema oder deterministische Stichprobe. Ist der komprimierte Output >= Originaltext, erfolgt ein Full-Text-Fallback mit `action="included"`. |
 | CSV | Header, Spaltentypen und Zeilenanzahl; dieselben drei Datenmodi und derselbe Full-Text-Fallback wie bei JSON. |
 | Jupyter (`.ipynb`) | Zellquellen und sinnvolle Metadaten erhalten; `outputs`, `execution_count` und `attachments` entfernen. |
@@ -102,6 +104,7 @@ Parserfehler neuer Formate werden wie PDF-Fehler als Warnung und `<placeholder>`
 8. `uv run python -m unittest discover -s tests -v` und der Syntaxcheck sind erfolgreich.
 9. Kleine JSON/CSV-Fallbacks, Minified-/Vendor-Excludes und TypeScript-MIME-Typen sind durch Regressionstests abgedeckt.
 10. Token-Report, 50k-/150k-Schwellen, Warnung, neue Cache-/Build-Excludes und `*.map` sind durch Regressionstests abgedeckt.
+11. Python-/JS-TS-Outlines, Config-/CLI-Override, Parse-Fallback und unveränderte JSON/CSV-Verhalten sind durch Regressionstests abgedeckt.
 
 ## 7. CI und Release
 

@@ -10,6 +10,7 @@ Local Python CLI that packs a project folder with code, data, notebooks, PDFs, a
 - PDF and DOCX text extraction
 - Smart excludes for secrets, lockfiles, minified/vendor files, source maps, and build/cache folders, plus project-local `.gitignore`
 - Optional top-five token report and large-bundle context-window warnings
+- Deterministic Python and JS/TS code outlines with `--code-mode outline`
 - Entirely local processing; no uploads or LLM API calls
 
 ## Installation
@@ -55,6 +56,14 @@ Explicit export:
 boxit pack <source> -o <target.txt>
 ```
 
+For a deterministic code outline:
+
+```bash
+boxit --code-mode outline
+```
+
+The default is `full`. The CLI option overrides `.boxit/config.toml`; parse errors, unsupported syntax (including multiline import/export statements), or outlines that are not shorter fall back to the original text.
+
 For a top-five token report:
 
 ```bash
@@ -69,6 +78,7 @@ Project-specific defaults live in `.boxit/config.toml`:
 [pack]
 output = "boxit.txt"
 data_mode = "schema+sample"
+code_mode = "full"
 sample_size = 100
 overwrite = "previous"
 exclude = ["temporary/", "*.log"]

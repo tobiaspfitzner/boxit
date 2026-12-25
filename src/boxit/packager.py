@@ -17,9 +17,12 @@ import pathspec
 from pypdf import PdfReader
 
 from .formats import docx_content, parquet_content, xlsx_content
+from .outline import outline_content
 from .tables import table_action, table_payload, table_reason
 
 DATA_MODES = frozenset({"full", "schema", "schema+sample"})
+CODE_MODES = frozenset({"full", "outline"})
+DEFAULT_CODE_MODE = "full"
 DEFAULT_SAMPLE_SIZE = 100
 DEFAULT_OVERWRITE = "previous"
 OVERWRITE_MODES = frozenset({"previous", "error"})
@@ -80,6 +83,8 @@ _TEXT_SUFFIXES = {
     ".java",
     ".js",
     ".jsx",
+    ".cjs",
+    ".mjs",
     ".jl",
     ".kt",
     ".lua",
@@ -177,10 +182,13 @@ def pack_project(
     use_gitignore: bool = True,
     exclude: Iterable[str] = (),
     stats: PackStats | None = None,
+    code_mode: str = DEFAULT_CODE_MODE,
 ) -> list[str]:
     """Pack *source* into *output* and return human-readable warnings."""
     if data_mode not in DATA_MODES:
         raise ValueError(f"unknown data mode: {data_mode}")
+    if code_mode not in CODE_MODES:
+        raise ValueError(f"unknown code mode: {code_mode}")
     if sample_size < 0:
         raise ValueError("sample_size must be greater than or equal to 0")
     if overwrite not in OVERWRITE_MODES:
@@ -207,7 +215,13 @@ def pack_project(
 
     # shortcut: XML tree and full JSON parsing use memory proportional to input, stream them for very large projects.
     results, warnings = _collect_files(
-        source_path, output_path, data_mode, sample_size, use_gitignore, exclude_patterns
+        source_path,
+        output_path,
+        data_mode,
+        sample_size,
+        use_gitignore,
+        exclude_patterns,
+        code_mode,
     )
     results.sort(key=lambda result: result.path)
     _write_xml(_build_xml(results), output_path)
@@ -233,6 +247,7 @@ def _collect_files(
     sample_size: int,
     use_gitignore: bool,
     exclude: tuple[str, ...],
+    code_mode: str,
 ) -> tuple[list[FileResult], list[str]]:
     results: list[FileResult] = []
     warnings: list[str] = []
@@ -330,7 +345,9 @@ def _collect_files(
                 )
                 continue
             results.append(
-                _process_file(path, relative, data_mode, sample_size, warnings)
+                _process_file(
+                    path, relative, data_mode, sample_size, warnings, code_mode
+                )
             )
     return results, warnings
 
@@ -368,6 +385,7 @@ def _process_file(
     data_mode: str,
     sample_size: int,
     warnings: list[str],
+    code_mode: str,
 ) -> FileResult:
     media_type = _media_type(path)
     if _is_secret(path):
@@ -415,7 +433,14 @@ def _process_file(
         elif _is_text(path, media_type):
             content = _read_text(path)
             original_chars = len(content)
-            action, reason = "included", None
+            if code_mode == "outline":
+                outline = outline_content(path, content)
+                if outline is not None:
+                    action, content, reason = outline
+                else:
+                    action, reason = "included", None
+            else:
+                action, reason = "included", None
         else:
             return FileResult(
                 relative,
