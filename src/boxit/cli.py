@@ -86,6 +86,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--ai", action="store_true", help="enable AI manifest triage")
     parser.add_argument("--ai-summarize", action="store_true", help="summarize large files with the local AI endpoint")
+    parser.add_argument("--symbol-summarize", action="store_true", help="summarize large non-focused symbols with the local AI endpoint")
     parser.add_argument("--ai-model", default=None, help="override the configured AI model")
     return parser
 
@@ -119,6 +120,7 @@ def _run_pack(
     focus: tuple[str, ...] | None = None,
     ai_triage: bool = False,
     ai_summarize: bool = False,
+    symbol_summarize: bool = False,
     ai_model: str | None = None,
 ) -> int:
     try:
@@ -151,9 +153,10 @@ def _run_pack(
             ai_config=ai_config,
             ai_triage=ai_triage,
             ai_summarize=ai_summarize,
+            symbol_summarize=symbol_summarize,
         )
-        if ai_model is not None and not ai_triage and not ai_summarize:
-            warnings.append("--ai-model has no effect without --ai or --ai-summarize")
+        if ai_model is not None and not ai_triage and not ai_summarize and not symbol_summarize:
+            warnings.append("--ai-model has no effect without --ai, --ai-summarize or --symbol-summarize")
     except (OSError, ValueError) as exc:
         print(f"boxit: error: {exc}", file=sys.stderr)
         return 1
@@ -179,6 +182,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         focus=args.focus,
         ai_triage=args.ai,
         ai_summarize=args.ai_summarize,
+        symbol_summarize=args.symbol_summarize,
         ai_model=args.ai_model,
     )
 

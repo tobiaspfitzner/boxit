@@ -24,6 +24,9 @@ class AIConfig:
     summarize_over_tokens: int = DEFAULT_SUMMARIZE_OVER_TOKENS
     cache: bool = True
     timeout: float = DEFAULT_TIMEOUT
+    symbol_min_tokens: int = 400
+    workers: int = 4
+    cache_dir: str = ".boxit/cache"
 
 
 class AIError(Exception):
@@ -33,7 +36,7 @@ class AIError(Exception):
 def parse_ai_config(data: object) -> AIConfig:
     if not isinstance(data, dict):
         raise ValueError("[ai] must be a TOML table")
-    allowed = {"endpoint", "model", "summarize_over_tokens", "cache"}
+    allowed = {"endpoint", "model", "summarize_over_tokens", "cache", "symbol_min_tokens", "workers", "cache_dir"}
     unknown = set(data) - allowed
     if unknown:
         raise ValueError(f"unknown [ai] config keys: {', '.join(sorted(unknown))}")
@@ -41,6 +44,9 @@ def parse_ai_config(data: object) -> AIConfig:
     model = data.get("model", DEFAULT_MODEL)
     threshold = data.get("summarize_over_tokens", DEFAULT_SUMMARIZE_OVER_TOKENS)
     cache = data.get("cache", True)
+    symbol_min_tokens = data.get("symbol_min_tokens", 400)
+    workers = data.get("workers", 4)
+    cache_dir = data.get("cache_dir", ".boxit/cache")
     if not isinstance(endpoint, str) or not endpoint.strip():
         raise ValueError("ai endpoint must be a non-empty string")
     if not isinstance(model, str) or not model.strip():
@@ -49,11 +55,28 @@ def parse_ai_config(data: object) -> AIConfig:
         raise ValueError("summarize_over_tokens must be a non-negative integer")
     if type(cache) is not bool:
         raise ValueError("cache must be a boolean")
+    if type(symbol_min_tokens) is not int or symbol_min_tokens < 0:
+        raise ValueError("symbol_min_tokens must be a non-negative integer")
+    if type(workers) is not int or workers < 1:
+        raise ValueError("workers must be a positive integer")
+    if not isinstance(cache_dir, str):
+        raise ValueError("cache_dir must be a non-empty relative path")
+    cache_dir = cache_dir.strip()
+    if not cache_dir:
+        raise ValueError("cache_dir must be a non-empty relative path")
+    cache_path = Path(cache_dir)
+    if cache_path.is_absolute() or ".." in cache_path.parts:
+        raise ValueError("cache_dir must stay relative to the project")
+    if cache_path == Path("."):
+        raise ValueError("cache_dir must name a project subdirectory")
     return AIConfig(
         endpoint=endpoint.strip(),
         model=model.strip(),
         summarize_over_tokens=threshold,
         cache=cache,
+        symbol_min_tokens=symbol_min_tokens,
+        workers=workers,
+        cache_dir=cache_dir,
     )
 
 
@@ -95,8 +118,12 @@ def _request_json(
     cache_key: str,
     cache_dir: Path,
     validator=None,
+    source_root: Path | None = None,
 ) -> dict:
-    source_root = cache_dir.parent.parent.resolve()
+    if source_root is None:
+        source_root = cache_dir.parent.parent.resolve()
+    else:
+        source_root = source_root.resolve()
     resolved_cache_dir = cache_dir.resolve()
     if cache_dir.is_symlink() or not resolved_cache_dir.is_relative_to(source_root):
         raise AIError("AI cache directory must stay inside the project and not be a symlink")
@@ -212,6 +239,7 @@ def triage_manifest(
     manifest: list[dict],
     focus: tuple[str, ...],
     cache_dir: Path,
+    source_root: Path | None = None,
 ) -> dict[str, str]:
     compact = [
         {
@@ -244,7 +272,7 @@ def triage_manifest(
         except (AIError, ValueError, TypeError, json.JSONDecodeError):
             return False
 
-    response = _request_json(config, payload, cache_key, cache_dir, validator=validate)
+    response = _request_json(config, payload, cache_key, cache_dir, validator=validate, source_root=source_root)
     return _parse_triage_response(response, expected)
 
 
@@ -253,6 +281,7 @@ def summarize_text(
     relative_path: str,
     content: str,
     cache_dir: Path,
+    source_root: Path | None = None,
 ) -> str:
     if not content or not content.strip():
         raise AIError("empty summary input")
@@ -277,5 +306,5 @@ def summarize_text(
         except (AIError, ValueError, TypeError, json.JSONDecodeError):
             return False
 
-    response = _request_json(config, payload, cache_key, cache_dir, validator=validate)
+    response = _request_json(config, payload, cache_key, cache_dir, validator=validate, source_root=source_root)
     return _parse_summary_response(response)

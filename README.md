@@ -12,7 +12,7 @@ Local Python CLI that packs a project folder with code, data, notebooks, PDFs, a
 - Optional top-five token report and large-bundle context-window warnings
 - Deterministic Python and JS/TS code outlines with `--code-mode outline`
 - Deterministic token budgets and case-insensitive focus priorities
-- Optional local AI triage and overflow summaries with SHA-256 caching
+- Optional local AI triage, overflow summaries, and symbol-level hybrid compression with SHA-256 caching
 - Entirely local processing; no uploads or LLM API calls
 
 ## Installation
@@ -96,6 +96,14 @@ For large-file overflow summaries:
 boxit --ai-summarize
 ```
 
+For symbol-level hybrid compression of large, non-focused Python and JS/TS symbols:
+
+```bash
+boxit --symbol-summarize --focus export
+```
+
+Imports, exports, small symbols, and focused symbols retain their original code. Large symbol bodies are replaced by compact JSON markers containing `role`, `calls`, and `risks`; failures fall back to a signature-only outline when it is shorter. Symbol summaries use the same opt-in AI endpoint and cache as the other AI features.
+
 `--ai` requires `--focus` and/or `--budget`; without them no request is made. `--ai-model` alone also makes no request. Configuration lives in `[ai]`:
 
 ```toml
@@ -104,9 +112,12 @@ endpoint = "http://127.0.0.1:11434/v1"
 model = "llama3.2"
 summarize_over_tokens = 12000
 cache = true
+symbol_min_tokens = 400
+workers = 4
+cache_dir = ".boxit/cache"
 ```
 
-Triage expects a strict JSON object mapping paths to `full`, `outline`, `summary`, or `metadata`. Invalid responses and timeouts fall back to the deterministic heuristic with a warning. Overflow summaries use `action="summarized"` and preserve the original token estimate. The API key is read only from `BOXIT_AI_API_KEY`; `.boxit/cache` is excluded from packing.
+Triage expects a strict JSON object mapping paths to `full`, `outline`, `summary`, or `metadata`. Invalid responses and timeouts fall back to the deterministic heuristic with a warning. Overflow summaries use `action="summarized"` and preserve the original token estimate. The API key is read only from `BOXIT_AI_API_KEY`; the configured cache directory (`.boxit/cache` by default) must be a project subdirectory, is excluded from packing, and is rejected as an output path.
 
 Project-specific defaults live in `.boxit/config.toml`:
 

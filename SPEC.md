@@ -6,13 +6,13 @@ Status: Release 0.2 implementiert, getestet und global als `boxit 0.2.0` install
 
 `boxit` packt einen lokalen Projektordner in eine universelle UTF-8-`.txt`-Datei mit wohlgeformtem XML, Manifest und lesbaren Dateiinhalten. Die Ausgabe ist für Gemini, Claude, ChatGPT, Mistral und Pi als Text lesbar.
 
-Nicht Teil des MVP: Uploads und Base64-Binärpayloads. Lokale AI-Funktionen sind strikt opt-in über `--ai`/`--ai-summarize` und verwenden nur den konfigurierten Endpoint.
+Nicht Teil des MVP: Uploads und Base64-Binärpayloads. Lokale AI-Funktionen sind strikt opt-in über `--ai`/`--ai-summarize`/`--symbol-summarize` und verwenden nur den konfigurierten Endpoint.
 
 ## 2. CLI und Konfiguration
 
 ```text
 boxit
-boxit pack [<quelle>] [-o <ziel.txt>] [--data-mode full|schema|schema+sample] [--sample-size N] [--no-gitignore] [--report] [--code-mode full|outline] [--budget N] [--focus BEGRIFFE] [--ai] [--ai-summarize] [--ai-model MODEL]
+boxit pack [<quelle>] [-o <ziel.txt>] [--data-mode full|schema|schema+sample] [--sample-size N] [--no-gitignore] [--report] [--code-mode full|outline] [--budget N] [--focus BEGRIFFE] [--ai] [--ai-summarize] [--symbol-summarize] [--ai-model MODEL]
 ```
 
 - Ohne Argumente packt `boxit` den aktuellen Ordner und schreibt standardmäßig `./boxit.txt` dorthin.
@@ -23,10 +23,11 @@ boxit pack [<quelle>] [-o <ziel.txt>] [--data-mode full|schema|schema+sample] [-
 - Budget-Stufen nach Determinismus: fokussierte und Core-Dateien bleiben full; Stufe 1: `test/`, `tests/`, `examples/`, `fixtures/` von full auf outline oder metadata, Stufe 2 übrige nicht-fokussierte Code-Dateien von full auf outline, Stufe 3 übrige nicht-fokussierte Nicht-Core-Dateien auf metadata mit `reason="budget limit"`, jeweils größte zuerst. Ist das Budget danach weiterhin nicht erreichbar, wird eine Warnung ausgegeben.
 - Ohne Budget, aber mit Focus bleiben fokussierte und Core-Dateien full; nicht-fokussierte outline-fähige Code-Dateien werden auf outline gesetzt.
 - `--ai` aktiviert Manifest-Triage nur zusammen mit `--focus` und/oder `--budget`; ohne diese Optionen und bei `--ai-model` allein wird kein Request ausgelöst, sondern eine Warnung ausgegeben. `--ai-summarize` aktiviert unabhängig Overflow-Summaries.
-- `[ai]` konfiguriert `endpoint` (Default `http://127.0.0.1:11434/v1`), `model` (Default `llama3.2`), `summarize_over_tokens` (Default 12000) und `cache` (Default true). `BOXIT_AI_API_KEY` wird ausschließlich aus der Environment gelesen und nie in Config, Cache oder Output geschrieben.
+- `[ai]` konfiguriert `endpoint` (Default `http://127.0.0.1:11434/v1`), `model` (Default `llama3.2`), `summarize_over_tokens` (Default 12000), `cache` (Default true), `symbol_min_tokens` (Default 400), `workers` (Default 4) und `cache_dir` (Default `.boxit/cache`; muss ein projekt lokales Unterverzeichnis sein, Root/absolute/`..`-Pfade sind ungültig). `BOXIT_AI_API_KEY` wird ausschließlich aus der Environment gelesen und nie in Config, Cache oder Output geschrieben.
 - Triage erwartet striktes JSON als Objekt `Pfade -> full|outline|summary|metadata`; nur bekannte inhaltshaltige Pfade und erlaubte Aktionen sind gültig. Gültige Triage ersetzt die deterministische Budget-Heuristik; ungültige Antworten, unbekannte Pfade/Aktionen, Timeout oder Netzwerkfehler führen mit Warnung zum deterministischen Fallback.
 - Overflow-Summaries verwenden strikt `est_tokens_original > summarize_over_tokens`; erfolgreich wird `action="summarized"` mit Reason `ai summary` und neuer `est_tokens` gesetzt, während `est_tokens_original` erhalten bleibt. Leere/ungültige Antworten, Timeout oder nicht kürzere Summaries fallen mit Warnung auf den deterministischen Content/Outline zurück.
-- Cache-Keys enthalten relativen Pfad, Content beziehungsweise kompaktes Manifest, Model, Mode und Fokus. Nur validierte Antworten werden gecacht; Cache-Hits umgehen `urlopen`. `.boxit/cache` wird still vom Scan und als Output-Pfad ausgeschlossen, auch mit `--no-gitignore`, damit erste und zweite Läufe identisch bleiben.
+- `--symbol-summarize` aktiviert hybrid symbol-level Kompression für Python sowie JS/TS. Imports, Exports, kleine Symbole und fokussierte Symbole bleiben Originalcode. Große nicht-fokussierte Symbol-Bodies werden durch kompaktes JSON mit `role`, `calls` und `risks` ersetzt (`"""@boxit-summary …"""` in Python, `/* @boxit-summary … */` in JS/TS). Ungültige Antworten, Timeouts oder nicht kürzere Summaries fallen mit Warnung auf eine Signatur ohne Body (`action="outline"`, Reason `symbol outline fallback`; JS/TS `/* ... */`) zurück, sofern diese kürzer ist; sonst bleibt der Originaltext erhalten. JS-Marker escapen `/` als `\/`, damit Summary-Werte nicht aus dem Kommentar ausbrechen. Erfolg verwendet `action="summarized"` und Reason `symbol summary`.
+- Cache-Keys enthalten relativen Pfad, Content beziehungsweise kompaktes Manifest, Model, Mode und Fokus. Symbol-Keys verwenden `sha256` über das kompakte JSON-Array `[relative_path, symbol_name, body_sha256, model]`, damit Pfad-/Namensgrenzen nicht mehrdeutig werden. Nur validierte Antworten werden gecacht; Cache-Hits umgehen `urlopen`. Der konfigurierte Cache (`cache_dir`, Default `.boxit/cache`) wird still vom Scan und als Output-Pfad ausgeschlossen, auch mit `--no-gitignore`, damit erste und zweite Läufe identisch bleiben. Symbol-Requests sind durch `workers` begrenzt und deterministic in Originalreihenfolge gerendert.
 - `--report` zeigt nach der Token-Zeile die Top 5 inhaltshaltiger Dateien nach `est_tokens`. Der Report erscheint auch automatisch bei strikt mehr als 50.000 verarbeiteten Gesamt-Tokens. Bei strikt mehr als 150.000 verarbeiteten Tokens wird eine Warnung über mögliche Kontextfenster-Überschreitung auf stderr ausgegeben.
 - Projektspezifische Defaults stehen in `.boxit/config.toml`:
 
@@ -46,6 +47,9 @@ endpoint = "http://127.0.0.1:11434/v1"
 model = "llama3.2"
 summarize_over_tokens = 12000
 cache = true
+symbol_min_tokens = 400
+workers = 4
+cache_dir = ".boxit/cache"
 ```
 
 - `output` muss relativ zum Projektordner bleiben und dort bleiben.
@@ -72,7 +76,7 @@ Schematisches Beispiel (verkürzt):
 ```
 
 - Nach jedem `<entry>` im `<manifest>` steht ein Zeilenumbruch; `<content>`-Blöcke werden nicht umformatiert.
-- `<manifest>` enthält pro Datei `path`, `media_type`, `size`, `sha256`, `action`, optional `reason`, `est_tokens` und `est_tokens_original`. Erfolgreiche Source-Outlines verwenden `action="outline"` und einen deterministic reason; Fallbacks verwenden `action="included"`.
+- `<manifest>` enthält pro Datei `path`, `media_type`, `size`, `sha256`, `action`, optional `reason`, `est_tokens` und `est_tokens_original`. Erfolgreiche Source-Outlines verwenden `action="outline"` und einen deterministic reason; Symbol-Summaries verwenden `action="summarized"` mit Reason `symbol summary`, Symbol-Fallbacks `action="outline"` mit Reason `symbol outline fallback`; sonstige Fallbacks verwenden `action="included"`.
 - `est_tokens` schätzt den finalen verarbeiteten Content; `est_tokens_original` schätzt den Originalinhalt. Beide verwenden grob `Zeichen / 4`, aufgerundet.
 - Für Textdateien zählen Originalzeichen; für Binärdateien dient die Originalbytegröße als grobe Proxy-Schätzung. Secrets und übersprungene Dateien haben keinen Originalwert.
 - `<file>`-Elemente enthalten `<content>`, `<metadata>` für Binärdateien oder einen gekennzeichneten `<placeholder>` für Ausschlüsse und Fehler. Budget-Downgrades zu metadata verwenden `reason="budget limit"`.
@@ -123,6 +127,7 @@ Parserfehler neuer Formate werden wie PDF-Fehler als Warnung und `<placeholder>`
 11. Python-/JS-TS-Outlines, Config-/CLI-Override, Parse-Fallback und unveränderte JSON/CSV-Verhalten sind durch Regressionstests abgedeckt.
 12. Budget-Compliance, Fokuspriorität, k-Suffix-Parsing, unerreichbares Mini-Budget und Focus ohne Budget sind durch Regressionstests abgedeckt.
 13. Opt-in-AI, Triage, Summaries, Cache-Hit/Disabled/Korrupt, Timeouts, Secret-Garantie und Cache-Exclude sind offline mit Mocks abgedeckt.
+14. Symbol-Hybrid-Rendering für Python und JS/TS, Schwellen, Fokus-Erhalt, Cache-Hit, begrenzte Parallelität, Fallbacks, BOM/Non-ASCII und Opt-in ohne Network sind durch Regressionstests abgedeckt.
 
 ## 7. CI und Release
 
@@ -133,4 +138,4 @@ Parserfehler neuer Formate werden wie PDF-Fehler als Warnung und `<placeholder>`
 
 ## 8. Roadmap
 
-Das optionale lokale AI-Add-on ist über `--ai`/`--ai-summarize` verfügbar; ohne diese Flags bleibt `boxit` offline.
+Das optionale lokale AI-Add-on ist über `--ai`/`--ai-summarize` sowie `--symbol-summarize` verfügbar; ohne diese Flags bleibt `boxit` offline.

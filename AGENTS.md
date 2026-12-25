@@ -1,7 +1,7 @@
 # AGENTS.md
 
 ## Ziel
-Lokales Python-CLI `boxit` (Release 0.2), das einen Projektordner mit gemischten Dateitypen in eine KI-lesbare UTF-8-`.txt`-Datei mit XML-Tags und Manifest packt. Die lokale LLM-Zusammenfassung ist optional über `--ai`/`--ai-summarize` verfügbar.
+Lokales Python-CLI `boxit` (Release 0.2), das einen Projektordner mit gemischten Dateitypen in eine KI-lesbare UTF-8-`.txt`-Datei mit XML-Tags und Manifest packt. Lokale LLM-Zusammenfassungen sind optional über `--ai`/`--ai-summarize` und Symbol-Hybrid-Kompression über `--symbol-summarize` verfügbar.
 
 ## Tech Stack und Befehle
 - Python mit `uv`; Laufzeit: Standardbibliothek, `pypdf`, `pathspec`, `openpyxl`, `python-docx`, `pyarrow`.
@@ -15,12 +15,13 @@ Lokales Python-CLI `boxit` (Release 0.2), das einen Projektordner mit gemischten
 - Token-Report: `boxit --report` (Top 5; automatisch über 50.000 verarbeitete Tokens, Warnung über 150.000)
 - Code-Outline: `boxit --code-mode outline` oder `[pack] code_mode = "outline"`; Default `full`, CLI hat Vorrang.
 - Budget/Fokus: `boxit --budget 120k --focus export,chart`; `k` bedeutet 1000 Tokens, Focus-Matching ist case-insensitive.
+- Symbol-Hybrid: `boxit --symbol-summarize`; `[ai] symbol_min_tokens = 400`, `workers = 4`, `cache_dir = ".boxit/cache"`.
 - CI: `.github/workflows/ci.yml` für Pushs auf `main` und Pull Requests
 - Release: `.github/workflows/release.yml` für Tags `v*.*.*`; Tag muss zur Version in `pyproject.toml` passen
 - Kein separates Lint-Tool; der Syntaxcheck bleibt der minimale statische Check.
 
 ## Harte Constraints
-- Standardmäßig ausschließlich lokal und offline; keine Uploads oder LLM-API-Calls ohne explizites `--ai`/`--ai-summarize`-Opt-in. Opt-in erlaubt nur HTTP-Calls an den konfigurierten lokalen/compatiblen Endpoint via `urllib.request`.
+- Standardmäßig ausschließlich lokal und offline; keine Uploads oder LLM-API-Calls ohne explizites `--ai`/`--ai-summarize`/`--symbol-summarize`-Opt-in. Opt-in erlaubt nur HTTP-Calls an den konfigurierten lokalen/compatiblen Endpoint via `urllib.request`.
 - UTF-8, wohlgeformtes XML mit Root `<boxit version="2">`; alle Inhalts- und Attributwerte korrekt escapen.
 - Manifest mit Pfad, Medientyp, Originalgröße, SHA-256, Aktion und Token-Schätzungen; Secrets werden nicht gelesen und erhalten keinen Hash.
 - Secrets wie `.env` und typische Schlüsseldateien standardmäßig ausschließen und warnen.
@@ -35,7 +36,7 @@ Lokales Python-CLI `boxit` (Release 0.2), das einen Projektordner mit gemischten
 - JSON-Array-Schema-Inference auf 100 Elemente begrenzen; bei Kürzung `schema_truncated=true`.
 - Outline nur für Python und `.js`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.jsx`; `.mts`/`.cts` und andere Textdateien bleiben full. Parse-Fehler, unsupported Syntax (inklusive multiline Import-/Export-Anweisungen) oder nicht kürzere Outlines fallen auf den Originaltext zurück.
 - Budget-Stufen dürfen fokussierte/Core-Dateien nicht downgraden; nicht erreichbares Budget erzeugt eine Warnung, Metadata-Downgrades verwenden `reason="budget limit"`.
-- AI-Triage erwartet striktes Pfad→Aktion-JSON und fällt bei ungültiger Antwort/Timeout auf die deterministische Heuristik zurück. Overflow-Summaries verwenden `action="summarized"`; Secrets werden niemals gelesen oder an das Modell gesendet. `.boxit/cache` wird still vom Scan und als Output-Pfad ausgeschlossen.
+- AI-Triage erwartet striktes Pfad→Aktion-JSON und fällt bei ungültiger Antwort/Timeout auf die deterministische Heuristik zurück. Overflow-Summaries verwenden `action="summarized"`; Secrets werden niemals gelesen oder an das Modell gesendet. Symbol-Hybrid ersetzt nur große nicht-fokussierte Python-/JS-TS-Bodies durch kompaktes JSON mit `role`, `calls`, `risks`; Imports, Exports, kleine und fokussierte Symbole bleiben Originalcode. Fehler/Übergröße fallen auf Signatur ohne Body zurück, wenn kürzer. Symbol-Cache-Keys sind `sha256` über das kompakte JSON-Array `[relative_path, symbol_name, body_sha256, model]`, Requests durch `workers` begrenzt. Der konfigurierte `cache_dir` muss ein projekt lokales Unterverzeichnis sein (Root/absolute/`..` ungültig) und wird still vom Scan und als Output-Pfad ausgeschlossen.
 
 ## Git
 - `auto-commit` für Arbeitsstände; Push nur nach ausdrücklicher Freigabe.

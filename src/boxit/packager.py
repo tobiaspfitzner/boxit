@@ -25,7 +25,8 @@ from .budget import (
     parse_focus,
 )
 from .formats import docx_content, parquet_content, xlsx_content
-from .outline import outline_content
+from .outline import OUTLINE_SUFFIXES, outline_content
+from .symbols import render_symbols
 from .tables import table_action, table_payload, table_reason
 
 DATA_MODES = frozenset({"full", "schema", "schema+sample"})
@@ -196,6 +197,7 @@ def pack_project(
     ai_config: AIConfig | None = None,
     ai_triage: bool = False,
     ai_summarize: bool = False,
+    symbol_summarize: bool = False,
 ) -> list[str]:
     """Pack *source* into *output* and return human-readable warnings."""
     if data_mode not in DATA_MODES:
@@ -226,7 +228,19 @@ def pack_project(
     if output_path.is_symlink():
         raise ValueError("output must not be a symlink")
     output_path = output_path.resolve()
-    _ensure_output_allowed(output_path, source_path)
+    if not isinstance(ai_config.cache_dir, str):
+        raise ValueError("AI cache_dir must be a project subdirectory")
+    cache_value = ai_config.cache_dir.strip()
+    cache_path = Path(cache_value)
+    if (
+        not cache_value
+        or cache_path.is_absolute()
+        or ".." in cache_path.parts
+        or cache_path == Path(".")
+    ):
+        raise ValueError("AI cache_dir must be a project subdirectory")
+    cache_dir = source_path / cache_path
+    _ensure_output_allowed(output_path, source_path, cache_dir)
     if output_path.exists() and output_path.is_dir():
         raise ValueError(f"output is a directory: {output_path}")
     if output_path.exists() and not output_path.is_file():
@@ -245,22 +259,26 @@ def pack_project(
         code_mode,
         budget,
         focus,
+        cache_dir,
     )
     results.sort(key=lambda result: result.path)
     if ai_warning:
         warnings.append(ai_warning)
-    cache_dir = source_path / ".boxit" / "cache"
+    if symbol_summarize:
+        results, warnings = _apply_symbol_summaries(
+            results, warnings, ai_config, cache_dir, focus, source_path
+        )
     if ai_summarize:
         results, warnings = _apply_ai_summaries(
-            results, warnings, ai_config, cache_dir, sample_size, budget, focus
+            results, warnings, ai_config, cache_dir, sample_size, budget, focus, source_path
         )
     if ai_triage and (focus or budget is not None):
         try:
             actions = triage_manifest(
-                ai_config, _compact_manifest(results), focus, cache_dir
+                ai_config, _compact_manifest(results), focus, cache_dir, source_root=source_path
             )
             results = _apply_triage(
-                results, actions, ai_config, cache_dir, sample_size, budget, focus
+                results, actions, ai_config, cache_dir, sample_size, budget, focus, source_path
             )
         except AIError as exc:
             warnings.append(f"AI triage failed: {exc}; using deterministic budget heuristic")
@@ -446,6 +464,46 @@ def _reprocess_outline(
     return processed
 
 
+def _apply_symbol_summaries(
+    results: list[FileResult],
+    warnings: list[str],
+    config: AIConfig,
+    cache_dir: Path,
+    focus: tuple[str, ...],
+    source_path: Path,
+) -> tuple[list[FileResult], list[str]]:
+    for index, result in enumerate(results):
+        if (
+            result.content is None
+            or _is_secret(Path(result.path))
+            or is_core_file(result.path)
+            or matches_focus(result.path, focus)
+            or Path(result.path).suffix.lower() not in OUTLINE_SUFFIXES
+        ):
+            continue
+        path = source_path / result.path
+        try:
+            text = _read_text(path)
+        except OSError as exc:
+            warnings.append(f"symbol summarization failed for {result.path}: {exc}")
+            continue
+        rendered, action, reason, symbol_warnings = render_symbols(
+            path, text, config, focus, cache_dir, source_path
+        )
+        warnings.extend(symbol_warnings)
+        if action is None:
+            continue
+        results[index] = replace(
+            result,
+            content=rendered,
+            action=action,
+            reason=reason,
+            est_tokens=_tokens(len(rendered)),
+            est_tokens_original=result.est_tokens_original,
+        )
+    return results, warnings
+
+
 def _apply_ai_summaries(
     results: list[FileResult],
     warnings: list[str],
@@ -454,6 +512,7 @@ def _apply_ai_summaries(
     sample_size: int,
     budget: int | None,
     focus: tuple[str, ...],
+    source_path: Path,
 ) -> tuple[list[FileResult], list[str]]:
     for index, result in enumerate(results):
         if result.content is None or _is_secret(Path(result.path)):
@@ -462,10 +521,10 @@ def _apply_ai_summaries(
         if original_tokens is None or original_tokens <= config.summarize_over_tokens:
             continue
         try:
-            full = _reprocess_result(result, "full", "full", sample_size, budget, focus, cache_dir.parent.parent)
+            full = _reprocess_result(result, "full", "full", sample_size, budget, focus, source_path)
             if full is None or full.content is None:
                 raise AIError("full content unavailable")
-            summary = summarize_text(config, result.path, full.content, cache_dir)
+            summary = summarize_text(config, result.path, full.content, cache_dir, source_root=source_path)
             if not summary.strip() or len(summary) >= len(full.content):
                 raise AIError("summary is not shorter")
             results[index] = replace(
@@ -489,6 +548,7 @@ def _apply_triage(
     sample_size: int,
     budget: int | None,
     focus: tuple[str, ...],
+    source_path: Path,
 ) -> list[FileResult]:
     candidates = [
         result
@@ -511,22 +571,22 @@ def _apply_triage(
             )
             continue
         if action == "full":
-            processed = _reprocess_result(result, "full", "full", sample_size, budget, focus, cache_dir.parent.parent)
+            processed = _reprocess_result(result, "full", "full", sample_size, budget, focus, source_path)
             if processed is None:
                 raise AIError("full reprocess failed")
             updated.append(processed)
             continue
         if action == "outline":
-            processed = _reprocess_outline(result, sample_size, budget, focus, cache_dir.parent.parent)
+            processed = _reprocess_outline(result, sample_size, budget, focus, source_path)
             if processed is None:
                 raise AIError("outline unavailable")
             updated.append(processed)
             continue
         if action == "summary":
-            full = _reprocess_result(result, "full", "full", sample_size, budget, focus, cache_dir.parent.parent)
+            full = _reprocess_result(result, "full", "full", sample_size, budget, focus, source_path)
             if full is None or full.content is None:
                 raise AIError("full content unavailable")
-            summary = summarize_text(config, result.path, full.content, cache_dir)
+            summary = summarize_text(config, result.path, full.content, cache_dir, source_root=source_path)
             if not summary.strip() or len(summary) >= len(full.content):
                 raise AIError("summary is not shorter")
             updated.append(
@@ -554,10 +614,16 @@ def _collect_files(
     code_mode: str,
     budget: int | None,
     focus: tuple[str, ...],
+    cache_dir: Path | None = None,
 ) -> tuple[list[FileResult], list[str]]:
     results: list[FileResult] = []
     warnings: list[str] = []
     exclude_spec, has_negations = _exclude_spec(source, use_gitignore, exclude)
+    cache_relative = (
+        cache_dir.relative_to(source).as_posix()
+        if cache_dir is not None
+        else ".boxit/cache"
+    )
     for directory, dirnames, filenames in os.walk(
         source, topdown=True, followlinks=False, onerror=_raise_os_error
     ):
@@ -566,7 +632,7 @@ def _collect_files(
         for name in sorted(dirnames):
             path = current / name
             relative = path.relative_to(source).as_posix()
-            if relative == ".boxit/cache" or relative.startswith(".boxit/cache/"):
+            if relative == cache_relative or relative.startswith(cache_relative + "/"):
                 pass
             elif path.is_symlink():
                 relative = path.relative_to(source).as_posix()
@@ -611,7 +677,7 @@ def _collect_files(
         for name in sorted(filenames):
             path = current / name
             relative = path.relative_to(source).as_posix()
-            if relative == ".boxit/cache" or relative.startswith(".boxit/cache/"):
+            if relative == cache_relative or relative.startswith(cache_relative + "/"):
                 continue
             if path.is_symlink():
                 warnings.append(f"{relative}: skipped symlink")
@@ -866,7 +932,9 @@ def _is_hard_excluded_name(name: str) -> bool:
     return name in _SKIP_NAMES or name.lower().endswith((".min.js", ".min.css", ".map"))
 
 
-def _ensure_output_allowed(output_path: Path, source_path: Path) -> None:
+def _ensure_output_allowed(
+    output_path: Path, source_path: Path, cache_dir: Path | None = None
+) -> None:
     if output_path.name == "bundle.txt":
         raise ValueError("legacy bundle.txt must not be used as output")
     try:
@@ -875,7 +943,12 @@ def _ensure_output_allowed(output_path: Path, source_path: Path) -> None:
         relative = None
     if relative is not None:
         relative_posix = relative.as_posix()
-        if relative_posix == ".boxit/cache" or relative_posix.startswith(".boxit/cache/"):
+        cache_relative = (
+            cache_dir.relative_to(source_path).as_posix()
+            if cache_dir is not None
+            else ".boxit/cache"
+        )
+        if relative_posix == cache_relative or relative_posix.startswith(cache_relative + "/"):
             raise ValueError("output must not be in the AI cache directory")
         if any(_is_hard_excluded_name(part) for part in relative.parts):
             raise ValueError("output must not be in a hard-excluded path")
