@@ -117,12 +117,11 @@ class Issue4Tests(unittest.TestCase):
             pack_project(self.source, self.output)
             mocked.assert_not_called()
         with patch("boxit.ai.urlopen") as mocked:
-            result, _, stderr = self.run_cli(
-                ["pack", str(self.source), "-o", str(self.output), "--ai-model", "other"]
+            result, _, _ = self.run_cli(
+                ["compact", str(self.source), "-o", str(self.output)]
             )
             self.assertEqual(result, 0)
             mocked.assert_not_called()
-            self.assertIn("no effect", stderr)
 
     def test_ai_timeout_config_and_request(self) -> None:
         self.assertEqual(parse_ai_config({}).timeout, 30.0)
@@ -334,28 +333,37 @@ class Issue4Tests(unittest.TestCase):
         self.assertTrue(any("AI summary failed" in warning for warning in warnings))
         self.assertNotEqual(self.action("big.py"), "summarized")
 
-    def test_ai_requires_focus_or_budget_and_model_override(self) -> None:
+    def test_ai_requires_focus_or_budget_and_uses_config_model(self) -> None:
         self.write("big.py", "def big() -> int:\n    result = 1 + 2 + 3\n    print(result)\n    return result\n")
+        self.write(
+            ".boxit/config.toml",
+            '[ai]\nstrategy = "triage"\nmodel = "custom-model"\ncache = false\n',
+        )
         with patch("boxit.ai.urlopen") as mocked:
             result, _, stderr = self.run_cli(
-                ["pack", str(self.source), "-o", str(self.output), "--ai"]
+                ["compact", str(self.source), "-o", str(self.output), "--ai"]
             )
             self.assertEqual(result, 0)
             mocked.assert_not_called()
             self.assertIn("requires --focus and/or --budget", stderr)
 
-        self.write(".boxit/config.toml", '[ai]\nsummarize_over_tokens = 1\n')
-        response = response_with_content("summary")
-        with patch("boxit.ai.urlopen", return_value=FakeResponse(response)) as mocked:
+        def triage_response(request, timeout):
+            payload = json.loads(request.data.decode("utf-8"))
+            prompt = json.loads(payload["messages"][0]["content"])
+            actions = {item["path"]: "full" for item in prompt["manifest"]}
+            return FakeResponse(response_with_content(json.dumps(actions)))
+
+        output = self.base / "triage.txt"
+        with patch("boxit.ai.urlopen", side_effect=triage_response) as mocked:
             result, _, _ = self.run_cli(
                 [
-                    "pack",
+                    "compact",
                     str(self.source),
                     "-o",
-                    str(self.output),
-                    "--ai-summarize",
-                    "--ai-model",
-                    "custom-model",
+                    str(output),
+                    "-f",
+                    "big",
+                    "--ai",
                 ]
             )
             self.assertEqual(result, 0)

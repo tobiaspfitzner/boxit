@@ -129,7 +129,7 @@ class Issue1Tests(unittest.TestCase):
     def test_report_flag_reaches_cli(self) -> None:
         self.write("note.txt", "hello")
         result, stdout, _ = self.run_cli(
-            ["pack", str(self.source), "-o", str(self.output), "--report"]
+            [str(self.source), "-o", str(self.output), "--report"]
         )
         self.assertEqual(result, 0)
         self.assertIn("Top 5", stdout)
@@ -150,7 +150,7 @@ class Issue1Tests(unittest.TestCase):
         )
 
         result, stdout, stderr = self.run_cli(
-            ["pack", str(self.source), "-o", str(self.output)]
+            [str(self.source), "-o", str(self.output)]
         )
 
         self.assertEqual(result, 0)
@@ -164,7 +164,7 @@ class Issue1Tests(unittest.TestCase):
         output = self.base / "big-out.txt"
 
         result, stdout, stderr = self.run_cli(
-            ["pack", str(big_source), "-o", str(output)]
+            [str(big_source), "-o", str(output)]
         )
 
         self.assertEqual(result, 0)

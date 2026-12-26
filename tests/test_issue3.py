@@ -97,13 +97,12 @@ class Issue3Tests(unittest.TestCase):
         with patch("boxit.cli.pack_project", side_effect=fake_pack):
             result, _, _ = self.run_cli(
                 [
-                    "pack",
+                    "compact",
                     str(self.source),
+                    "0",
                     "-o",
                     str(self.output),
-                    "--budget",
-                    "0",
-                    "--focus",
+                    "-f",
                     "",
                 ]
             )

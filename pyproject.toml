@@ -1,6 +1,6 @@
 [project]
 name = "boxit"
-version = "0.6.0"
+version = "0.7.0"
 description = "Pack local projects into AI-readable XML text exports"
 requires-python = ">=3.11"
 dependencies = [
@@ -10,6 +10,9 @@ dependencies = [
     "python-docx>=1.1",
     "pyarrow>=16",
 ]
+
+[project.optional-dependencies]
+exact = ["tiktoken>=0.7"]
 
 [project.scripts]
 boxit = "boxit.cli:main"

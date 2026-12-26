@@ -30,6 +30,7 @@ class AIConfig:
     symbol_min_tokens: int = 400
     workers: int = 4
     cache_dir: str = ".boxit/cache"
+    strategy: str = "symbol"
 
 
 class AIError(Exception):
@@ -39,12 +40,13 @@ class AIError(Exception):
 def parse_ai_config(data: object) -> AIConfig:
     if not isinstance(data, dict):
         raise ValueError("[ai] must be a TOML table")
-    allowed = {"endpoint", "model", "summarize_over_tokens", "cache", "symbol_min_tokens", "workers", "cache_dir", "timeout"}
+    allowed = {"endpoint", "model", "summarize_over_tokens", "cache", "symbol_min_tokens", "workers", "cache_dir", "timeout", "strategy"}
     unknown = set(data) - allowed
     if unknown:
         raise ValueError(f"unknown [ai] config keys: {', '.join(sorted(unknown))}")
     endpoint = data.get("endpoint", DEFAULT_ENDPOINT)
     model = data.get("model", DEFAULT_MODEL)
+    strategy = data.get("strategy", "symbol")
     threshold = data.get("summarize_over_tokens", DEFAULT_SUMMARIZE_OVER_TOKENS)
     cache = data.get("cache", True)
     timeout = data.get("timeout", DEFAULT_TIMEOUT)
@@ -55,6 +57,8 @@ def parse_ai_config(data: object) -> AIConfig:
         raise ValueError("ai endpoint must be a non-empty string")
     if not isinstance(model, str) or not model.strip():
         raise ValueError("ai model must be a non-empty string")
+    if not isinstance(strategy, str) or strategy not in {"symbol", "triage", "summary"}:
+        raise ValueError("strategy must be one of: symbol, triage, summary")
     if type(threshold) is not int or threshold < 0:
         raise ValueError("summarize_over_tokens must be a non-negative integer")
     if type(cache) is not bool:
@@ -90,6 +94,7 @@ def parse_ai_config(data: object) -> AIConfig:
         symbol_min_tokens=symbol_min_tokens,
         workers=workers,
         cache_dir=cache_dir,
+        strategy=strategy,
     )
 
 

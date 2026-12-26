@@ -192,9 +192,12 @@ class SymbolTests(unittest.TestCase):
         )
         output = self.base / "js-symbols.txt"
         with patch("boxit.ai.urlopen", return_value=FakeResponse(response_with_content(summary_content()))) as mocked:
-            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                result = main(["pack", str(self.source), "-o", str(output), "--symbol-summarize"])
-        self.assertEqual(result, 0)
+            pack_project(
+                self.source,
+                output,
+                symbol_summarize=True,
+                ai_config=AIConfig(symbol_min_tokens=1, workers=1, cache=False),
+            )
         self.assertEqual(mocked.call_count, 4)
         root = ET.parse(output).getroot()
         entries = {entry.attrib["path"]: entry for entry in root.find("manifest")}
@@ -395,7 +398,7 @@ class SymbolTests(unittest.TestCase):
         output = self.base / "cli.txt"
         with patch("boxit.ai.urlopen", return_value=FakeResponse(response_with_content(summary_content()))) as mocked:
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                result = main(["pack", str(self.source), "-o", str(output), "--symbol-summarize"])
+                result = main(["compact", str(self.source), "-o", str(output), "--ai"])
         self.assertEqual(result, 0)
         self.assertEqual(mocked.call_count, 1)
         self.assertIn("@boxit-summary", output.read_text(encoding="utf-8"))
@@ -403,7 +406,7 @@ class SymbolTests(unittest.TestCase):
         second = self.base / "cli-off.txt"
         with patch("boxit.ai.urlopen") as mocked:
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                result = main(["pack", str(self.source), "-o", str(second)])
+                result = main(["compact", str(self.source), "-o", str(second)])
         self.assertEqual(result, 0)
         mocked.assert_not_called()
         self.assertNotIn("@boxit-summary", second.read_text(encoding="utf-8"))
@@ -482,8 +485,8 @@ class SymbolTests(unittest.TestCase):
                 redirect_stderr(stderr),
             ):
                 result = main(
-                    ["pack", str(self.source), "-o", str(output)]
-                    + (["--symbol-summarize"] if symbol else [])
+                    ["compact", str(self.source), "-o", str(output)]
+                    + (["--ai"] if symbol else [])
                 )
             self.assertEqual(result, 0)
             root = ET.parse(output).getroot()

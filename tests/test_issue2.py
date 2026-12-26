@@ -173,7 +173,7 @@ export type ID = string;
         self.assertNotIn("<div>", content)
         self.assertTrue(reason)
 
-    def test_config_and_cli_override(self) -> None:
+    def test_compact_forces_outline_and_auto_uses_config(self) -> None:
         source = '''def long_function(value: int) -> int:
     """Document the function."""
     result = value + 1
@@ -183,22 +183,22 @@ export type ID = string;
         self.write("example.py", source)
         self.write(".boxit/config.toml", '[pack]\ncode_mode = "outline"\n')
 
-        result, _, _ = self.run_cli(["pack", str(self.source), "-o", str(self.output)])
+        result, _, _ = self.run_cli(["compact", str(self.source), "-o", str(self.output)])
         self.assertEqual(result, 0)
         self.assertEqual(self.action("example.py"), "outline")
 
         full_output = self.base / "full.txt"
+        self.write(".boxit/config.toml", '[pack]\ncode_mode = "full"\n')
         result, _, _ = self.run_cli(
-            ["pack", str(self.source), "-o", str(full_output), "--code-mode", "full"]
+            [str(self.source), "-o", str(full_output)]
         )
         self.assertEqual(result, 0)
         self.assertEqual(self.action("example.py", full_output), "included")
         self.assertEqual(self.content("example.py", full_output), source)
 
-        self.write(".boxit/config.toml", '[pack]\ncode_mode = "full"\n')
         outline_output = self.base / "outline.txt"
         result, _, _ = self.run_cli(
-            ["pack", str(self.source), "-o", str(outline_output), "--code-mode", "outline"]
+            ["compact", str(self.source), "-o", str(outline_output)]
         )
         self.assertEqual(result, 0)
         self.assertEqual(self.action("example.py", outline_output), "outline")

@@ -10,7 +10,7 @@ Local Python CLI that packs a project folder with code, data, notebooks, PDFs, a
 - PDF and DOCX text extraction
 - Smart excludes for secrets, lockfiles, minified/vendor files, source maps, and build/cache folders, plus project-local `.gitignore`
 - Optional top-five token report and large-bundle context-window warnings
-- Deterministic Python and JS/TS code outlines with `--code-mode outline`
+- Deterministic Python and JS/TS code outlines with `boxit compact`
 - Deterministic token budgets and case-insensitive focus priorities
 - Optional local AI triage, overflow summaries, and symbol-level hybrid compression with SHA-256 caching
 - Deterministic local processing by default; AI features only with explicit opt-in
@@ -29,6 +29,14 @@ uv tool install git+https://github.com/tobiaspfitzner/boxit
 uv tool install .
 ```
 
+For exact token counting, install the optional `tiktoken` extra from a local checkout:
+
+```bash
+uv tool install '.[exact]'
+```
+
+`tiktoken` is optional and is only needed for `boxit calc --exact`.
+
 For an update:
 
 ```bash
@@ -44,78 +52,73 @@ uv run boxit
 
 ## Usage
 
-Run from the project folder you want to pack:
+Pack the current folder, or a selected directory, into `boxit.txt` in that folder (unless `output` is set in `.boxit/config.toml`):
 
 ```bash
 boxit
+boxit [dir]
 ```
 
-The input is the current folder and the output is `./boxit.txt`.
-
-Explicit export:
+Use `-o/--output` to choose another file. `-c/--copy` copies the generated bundle to the clipboard, and `-v/--verbose` lists ignored/generated paths and warnings:
 
 ```bash
-boxit pack <source> -o <target.txt>
+boxit [dir] -o <target.txt> -c -v
 ```
 
-To print the installed version:
+`boxit --version` prints the installed version. `--report` shows the five files with the highest estimated token counts; large bundles also trigger automatic reports and context-window warnings.
+
+### Compact exports
+
+`boxit compact` uses deterministic code outlines and accepts an optional directory and token budget. Use `-f` for comma-separated, case-insensitive path priorities and `--ai` to enable the configured AI strategy:
 
 ```bash
-boxit --version
+boxit compact [50k] [-f ...] [--ai]
+boxit compact 50k -f export,chart --ai
 ```
 
-For a deterministic code outline:
+`k` means 1000 tokens. Without `--ai`, compact exports are deterministic and make no AI requests. Budget stages downgrade test/example and other code files to outlines, then non-core files to metadata; a warning is printed if the budget cannot be met.
+
+### Token counts
 
 ```bash
-boxit --code-mode outline
+boxit calc [dir]
+boxit calc --exact
 ```
 
-The default is `full`. The CLI option overrides `.boxit/config.toml`. The JS/TS lexer handles shebangs, comments, strings, nested template literals, regex literals, multiline imports/exports, exported data and arrow functions, and TypeScript interfaces/types/declare statements. Top-level runtime statements are skipped without discarding recognized declarations. Only lexer/bracket errors, zero extracted declarations, or outlines that are not shorter fall back to the original text.
+`calc` compares full and compact token counts without writing a bundle. Estimated counts are the default; `--exact` uses `tiktoken` and requires the optional extra described above.
 
-For a top-five token report:
+### Read one file or symbol
 
 ```bash
-boxit --report
+boxit read <path> [symbol]
+boxit read src/example.py my_function
 ```
 
-The report is also shown automatically above 50,000 processed tokens. Above 150,000 processed tokens, a context-window warning is printed.
+Use `--root <dir>` when the project root is not the current folder.
 
-For a budgeted export with focus priorities:
+## Optional local AI (opt-in)
+
+In the CLI, AI runs only when `boxit compact --ai` is explicitly used. The strategy is selected by `[ai] strategy` in `.boxit/config.toml`:
+
+- `symbol` (default): compact large Python and JS/TS symbol bodies.
+- `triage`: choose `full`, `outline`, `summary`, or `metadata` for each manifest path.
+- `summary`: summarize files whose original token estimate exceeds `summarize_over_tokens`.
+
+For example:
 
 ```bash
-boxit --budget 120k --focus export,chart
+boxit compact 120k -f export,chart --ai
 ```
 
-`k` means 1000 tokens. Without `--budget`, `--focus` keeps focused and core files full and outlines other code files. Budget stages downgrade test/example and other code files to outlines, then non-core files to metadata. If the budget cannot be met, a warning is printed.
+For `symbol`, imports, exports, small symbols, and focused symbols retain their original code. Large symbol bodies are replaced by compact JSON markers containing `role`, `calls`, and `risks`; failed or invalid responses use deterministic outline stubs, with a compact file-outline fallback for total AI failure when focus allows it. Symbol summaries use the same opt-in AI endpoint and cache as the other AI features. The symbol scanner is conservative and falls back to full text beyond 100 nested JS/TS symbols.
 
-## Optional local AI add-on (opt-in)
-
-For AI manifest triage with focus and/or budget:
-
-```bash
-boxit --ai --focus export --budget 120k
-```
-
-For large-file overflow summaries:
-
-```bash
-boxit --ai-summarize
-```
-
-For symbol-level hybrid compression of large, non-focused Python and JS/TS symbols:
-
-```bash
-boxit --symbol-summarize --focus export
-```
-
-Imports, exports, small symbols, and focused symbols retain their original code. Large symbol bodies are replaced by compact JSON markers containing `role`, `calls`, and `risks`; failed or invalid responses use deterministic outline stubs, with a compact file-outline fallback for total AI failure when focus allows it. Symbol summaries use the same opt-in AI endpoint and cache as the other AI features. The symbol scanner is conservative and falls back to full text beyond 100 nested JS/TS symbols.
-
-`--ai` requires `--focus` and/or `--budget`; without them no request is made. `--ai-model` alone also makes no request. Configuration lives in `[ai]`:
+The `triage` strategy requires a focus and/or a compact budget; without them it is skipped with a warning. Configuration lives in `[ai]`:
 
 ```toml
 [ai]
 endpoint = "http://127.0.0.1:11434/v1"
 model = "llama3.2"
+strategy = "symbol"
 timeout = 30.0
 summarize_over_tokens = 12000
 cache = true
@@ -172,16 +175,16 @@ uv run python -m compileall -q src tests benchmarks
 
 ## Benchmarks
 
-The deterministic, fully local core (`outline`, `budget`, and `focus`) is the recommended standard for large projects and needs no LLM preprocessing. `--symbol-summarize`, `--ai-summarize`, and `--ai` are optional opt-in add-ons.
+The deterministic, fully local core (`boxit` and `boxit compact`) is the recommended standard for large projects and needs no LLM preprocessing. The `symbol`, `triage`, and `summary` AI strategies are optional opt-in add-ons used with `boxit compact --ai`.
 
 `benchmarks/bench.py` provides reproducible pack and optional QA measurements. The reference run uses showkit with **799,703 raw estimated tokens** and **59 JS/TS files**. Pack times are rounded reference values, and deterministic token metrics were reproduced with the benchmark. QA scores are from a 10-question judge evaluation using `mistral-small-latest` with a 256k context.
 
 | Mode | Pack Time | Est. Tokens | Token Savings | Code Fallback | QA Score | Efficiency (Score / 100k tok) |
 |---|---:|---:|---:|---:|---:|---:|
 | `full` (baseline) | ~62 ms | 799,703 | 0.0% | 0% | — *(exceeds 256k ctx)* | — |
-| `outline` (`--code-mode outline`) | ~1.44 s | 53,961 | **93.3%** | **0%** | 0.67 | **1.24** |
-| `budget-120k` (`--budget 120k --focus export,chart`) | ~1.27 s | 119,443 | **85.1%** | **0%** | 0.68 | 0.57 |
-| `focus-outline` (`--focus export,chart`) | ~1.26 s | 144,079 | **82.0%** | **0%** | **0.77** | 0.53 |
+| `outline` (`boxit compact`) | ~1.44 s | 53,961 | **93.3%** | **0%** | 0.67 | **1.24** |
+| `budget-120k` (`boxit compact 120k -f export,chart`) | ~1.27 s | 119,443 | **85.1%** | **0%** | 0.68 | 0.57 |
+| `focus-outline` (`boxit compact -f export,chart`) | ~1.26 s | 144,079 | **82.0%** | **0%** | **0.77** | 0.53 |
 
 Key takeaways:
 

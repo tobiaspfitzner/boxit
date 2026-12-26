@@ -65,6 +65,7 @@ _SKIP_FILE_NAMES = {
     "bundle.txt",
 }
 _SKIP_NAMES = _SKIP_DIR_NAMES | _SKIP_FILE_NAMES
+_SKIP_NAMES_CASEFOLD = frozenset(name.casefold() for name in _SKIP_NAMES)
 _FULL_FALLBACK_REASON = "fallback to full: processed output larger than or equal to original"
 
 _SECRET_NAMES = {
@@ -166,6 +167,46 @@ _NOTEBOOK_DROP_KEYS = {"attachments", "execution_count", "outputs"}
 _XML_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
+def _is_system_root_alias(path: Path) -> bool:
+    return sys.platform == "darwin" and path in {Path("/var"), Path("/tmp")}
+
+
+def _absolute_root(path: Path, label: str) -> Path:
+    supplied = path.absolute()
+    # macOS exposes temp directories through the root-owned /var and /tmp
+    # aliases; resolve() canonicalizes those without opening a user symlink.
+    for component in (supplied, *supplied.parents):
+        if _is_system_root_alias(component):
+            continue
+        if component.is_symlink():
+            if component == supplied:
+                raise ValueError(f"{label} is not a directory: {path}")
+            raise ValueError(f"{label} must not contain a symlink: {component}")
+    # Resolve the original path so symlink-aware '..' handling is identical
+    # for validation and scanning.
+    return path.resolve()
+
+
+def _filesystem_case_insensitive(path: Path) -> bool:
+    candidates = [path]
+    if path.name.swapcase() == path.name:
+        try:
+            with os.scandir(path) as entries:
+                candidates.extend(Path(entry.path) for entry in entries)
+        except OSError:
+            pass
+    for candidate in candidates:
+        variant_name = candidate.name.swapcase()
+        if variant_name == candidate.name:
+            continue
+        try:
+            if os.path.samefile(candidate, candidate.with_name(variant_name)):
+                return True
+        except OSError:
+            pass
+    return False
+
+
 @dataclass
 class FileResult:
     path: str
@@ -227,9 +268,9 @@ def pack_project(
 
     source_path = Path(source).expanduser()
     output_path = Path(output).expanduser()
-    if source_path.is_symlink() or not source_path.is_dir():
+    if not source_path.is_dir():
         raise ValueError(f"source is not a directory: {source_path}")
-    source_path = source_path.resolve()
+    source_path = _absolute_root(source_path, "source").resolve()
     if output_path.is_symlink():
         raise ValueError("output must not be a symlink")
     output_path = output_path.resolve()
@@ -630,14 +671,26 @@ def _collect_files(
     budget: int | None,
     focus: tuple[str, ...],
     cache_dir: Path | None = None,
+    case_insensitive: bool | None = None,
 ) -> tuple[list[FileResult], list[str]]:
     results: list[FileResult] = []
     warnings: list[str] = []
-    exclude_spec, negations = _exclude_spec(source, use_gitignore, exclude)
+    if case_insensitive is None:
+        case_insensitive = _filesystem_case_insensitive(source)
+    exclude_spec, negations = _exclude_spec(
+        source, use_gitignore, exclude, case_insensitive=case_insensitive
+    )
     cache_relative = (
         cache_dir.relative_to(source).as_posix()
         if cache_dir is not None
         else ".boxit/cache"
+    )
+    cache_key = cache_relative.casefold() if case_insensitive else cache_relative
+    output_resolved = output.resolve()
+    output_key = (
+        os.fspath(output_resolved).casefold()
+        if case_insensitive
+        else os.fspath(output_resolved)
     )
     for directory, dirnames, filenames in os.walk(
         source, topdown=True, followlinks=False, onerror=_raise_os_error
@@ -647,7 +700,8 @@ def _collect_files(
         for name in sorted(dirnames):
             path = current / name
             relative = path.relative_to(source).as_posix()
-            if relative == cache_relative or relative.startswith(cache_relative + "/"):
+            relative_key = relative.casefold() if case_insensitive else relative
+            if relative_key == cache_key or relative_key.startswith(cache_key + "/"):
                 pass
             elif path.is_symlink():
                 relative = path.relative_to(source).as_posix()
@@ -660,7 +714,7 @@ def _collect_files(
                         reason="symlink directory not followed",
                     )
                 )
-            elif _is_hard_excluded_name(name):
+            elif _is_hard_excluded_name(name, case_insensitive=case_insensitive):
                 relative = path.relative_to(source).as_posix()
                 warnings.append(f"{relative}/: skipped generated/VCS directory")
                 results.append(
@@ -673,8 +727,8 @@ def _collect_files(
                 )
             elif (
                 exclude_spec is not None
-                and exclude_spec.match_file(f"{relative}/")
-                and not _negation_can_reinclude(negations, relative)
+                and exclude_spec.match_file(f"{relative_key}/")
+                and not _negation_can_reinclude(negations, relative_key)
             ):
                 warnings.append(f"{relative}/: skipped by exclude rules")
                 results.append(
@@ -692,7 +746,8 @@ def _collect_files(
         for name in sorted(filenames):
             path = current / name
             relative = path.relative_to(source).as_posix()
-            if relative == cache_relative or relative.startswith(cache_relative + "/"):
+            relative_key = relative.casefold() if case_insensitive else relative
+            if relative_key == cache_key or relative_key.startswith(cache_key + "/"):
                 continue
             if path.is_symlink():
                 warnings.append(f"{relative}: skipped symlink")
@@ -705,7 +760,7 @@ def _collect_files(
                     )
                 )
                 continue
-            if _is_hard_excluded_name(name):
+            if _is_hard_excluded_name(name, case_insensitive=case_insensitive):
                 warnings.append(f"{relative}: skipped generated file")
                 results.append(
                     FileResult(
@@ -716,13 +771,17 @@ def _collect_files(
                     )
                 )
                 continue
-            if path.resolve() == output:
+            resolved_path = path.resolve()
+            if resolved_path == output_resolved or (
+                case_insensitive
+                and os.fspath(resolved_path).casefold() == output_key
+            ):
                 continue
             if not path.is_file():
                 continue
             if (
                 exclude_spec is not None
-                and exclude_spec.match_file(relative)
+                and exclude_spec.match_file(relative_key)
                 and not _is_secret(path)
             ):
                 warnings.append(f"{relative}: skipped by exclude rules")
@@ -766,7 +825,11 @@ def _raise_os_error(error: OSError) -> None:
 
 
 def _exclude_spec(
-    source: Path, use_gitignore: bool, exclude: tuple[str, ...]
+    source: Path,
+    use_gitignore: bool,
+    exclude: tuple[str, ...],
+    *,
+    case_insensitive: bool | None = None,
 ) -> tuple[pathspec.PathSpec | None, tuple[pathspec.Pattern, ...]]:
     lines: list[str] = []
     if use_gitignore:
@@ -778,6 +841,10 @@ def _exclude_spec(
                 raise ValueError(".gitignore is not a file")
             lines.extend(_read_text(gitignore, "utf-8-sig").splitlines())
     lines.extend(exclude)
+    if case_insensitive is None:
+        case_insensitive = _filesystem_case_insensitive(source)
+    if case_insensitive:
+        lines = [line.casefold() for line in lines]
     if not lines:
         return None, ()
     spec = pathspec.PathSpec.from_lines("gitignore", lines)
@@ -1030,30 +1097,66 @@ def _tokens(chars: int) -> int:
     return (chars + 3) // 4
 
 
-def _is_hard_excluded_name(name: str) -> bool:
+def _is_hard_excluded_name(name: str, *, case_insensitive: bool = False) -> bool:
+    if case_insensitive:
+        return name.casefold() in _SKIP_NAMES_CASEFOLD or name.lower().endswith(
+            (".min.js", ".min.css", ".map")
+        )
     return name in _SKIP_NAMES or name.lower().endswith((".min.js", ".min.css", ".map"))
 
 
 def _ensure_output_allowed(
     output_path: Path, source_path: Path, cache_dir: Path | None = None
 ) -> None:
-    if output_path.name == "bundle.txt":
+    case_insensitive = _filesystem_case_insensitive(source_path)
+    if output_path.name == "bundle.txt" or (
+        case_insensitive and output_path.name.casefold() == "bundle.txt"
+    ):
         raise ValueError("legacy bundle.txt must not be used as output")
-    try:
-        relative = output_path.relative_to(source_path)
-    except ValueError:
-        relative = None
+
+    def relative_to_source(path: Path) -> Path | None:
+        try:
+            return path.relative_to(source_path)
+        except ValueError:
+            if not case_insensitive:
+                return None
+            source_key = os.fspath(source_path).casefold()
+            path_key = os.fspath(path).casefold()
+            try:
+                relative = Path(os.path.relpath(path_key, source_key))
+            except ValueError:
+                return None
+            if relative.is_absolute() or (
+                relative.parts and relative.parts[0] == os.pardir
+            ):
+                return None
+            return relative
+
+    relative = relative_to_source(output_path)
     if relative is not None:
         relative_posix = relative.as_posix()
         cache_relative = (
-            cache_dir.relative_to(source_path).as_posix()
+            relative_to_source(cache_dir)
             if cache_dir is not None
-            else ".boxit/cache"
+            else Path(".boxit/cache")
         )
-        if relative_posix == cache_relative or relative_posix.startswith(cache_relative + "/"):
-            raise ValueError("output must not be in the AI cache directory")
-        if any(_is_hard_excluded_name(part) for part in relative.parts):
+        relative_key = relative_posix.casefold() if case_insensitive else relative_posix
+        if cache_relative is not None:
+            cache_key = cache_relative.as_posix()
+            if case_insensitive:
+                cache_key = cache_key.casefold()
+            if relative_key == cache_key or relative_key.startswith(cache_key + "/"):
+                raise ValueError("output must not be in the AI cache directory")
+        if any(
+            _is_hard_excluded_name(part, case_insensitive=case_insensitive)
+            for part in relative.parts
+        ):
             raise ValueError("output must not be in a hard-excluded path")
+        config_key = ".boxit/config.toml"
+        if case_insensitive:
+            config_key = config_key.casefold()
+        if relative_key == config_key:
+            raise ValueError("output must not overwrite the project config")
     if output_path == source_path / ".boxit" / "config.toml":
         raise ValueError("output must not overwrite the project config")
 

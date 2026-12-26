@@ -406,6 +406,66 @@ def _walk_symbols(symbols: list[Symbol]):
         yield from _walk_symbols(symbol.children)
 
 
+def _symbol_details(path: Path, text: str) -> list[dict[str, object]]:
+    source_text = text.removeprefix("\ufeff")
+    suffix = path.suffix.lower()
+    if suffix == ".py":
+        symbols = _python_symbols(source_text, path.as_posix(), ())
+        source: str | bytes = source_text.encode("utf-8")
+    elif suffix in JS_TS_SUFFIXES:
+        symbols = _js_symbols(source_text, path.as_posix(), ())
+        source = source_text
+    else:
+        return []
+
+    line_starts = [0]
+    for line in source.splitlines(keepends=True):
+        line_starts.append(line_starts[-1] + len(line))
+
+    details = []
+    for symbol in sorted(_walk_symbols(symbols), key=lambda item: item.start):
+        raw_source = source[symbol.start : symbol.end]
+        if isinstance(raw_source, bytes):
+            raw_source = raw_source.decode("utf-8")
+        start_line = bisect_right(line_starts, symbol.start)
+        end_line = bisect_right(line_starts, max(symbol.start, symbol.end - 1))
+        details.append(
+            {
+                "name": symbol.name,
+                "kind": symbol.kind,
+                "start_line": start_line,
+                "end_line": end_line,
+                "est_tokens": (len(raw_source) + 3) // 4,
+                "source": raw_source,
+            }
+        )
+    return details
+
+
+def list_symbols(path: Path, text: str) -> list[dict[str, object]]:
+    return [
+        {key: value for key, value in detail.items() if key != "source"}
+        for detail in _symbol_details(path, text)
+    ]
+
+
+def extract_symbol(path: Path, text: str, name: str) -> dict[str, object] | None:
+    details = _symbol_details(path, text)
+    matches = [detail for detail in details if detail["name"] == name]
+    if not matches:
+        matches = [
+            detail
+            for detail in details
+            if str(detail["name"]).endswith(f".{name}")
+        ]
+    if not matches:
+        return None
+    if len(matches) > 1:
+        names = ", ".join(str(detail["name"]) for detail in matches)
+        raise ValueError(f"Ambiguous symbol {name!r}; matches: {names}")
+    return dict(matches[0])
+
+
 def _python_top_level_ballast(
     text: str, symbols: list[Symbol], minimum_tokens: int
 ) -> list[tuple[int, int, str, str, str]]:
