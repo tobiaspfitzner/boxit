@@ -1,6 +1,6 @@
 [project]
 name = "boxit"
-version = "0.5.0"
+version = "0.6.0"
 description = "Pack local projects into AI-readable XML text exports"
 requires-python = ">=3.11"
 dependencies = [

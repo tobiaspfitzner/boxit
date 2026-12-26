@@ -93,6 +93,71 @@ class V02Tests(unittest.TestCase):
         self.assertEqual(self.action("config-only.txt"), "skipped")
         self.assertEqual(self.action("visible.txt"), "included")
 
+    def test_gitignore_prunes_unrelated_directory_with_negation(self) -> None:
+        self.write(".gitignore", ".pixi/*\n!.pixi/config.toml\n.bench/\n")
+        self.write(".pixi/config.toml", "keep")
+        self.write(".pixi/other.toml", "drop")
+        for index in range(14):
+            self.write(f".bench/file{index:02}.txt", "drop")
+
+        pack_project(self.source, self.output)
+
+        self.assertEqual(self.action(".pixi/config.toml"), "included")
+        self.assertEqual(self.action(".pixi/other.toml"), "skipped")
+        manifest = ET.parse(self.output).getroot().find("manifest")
+        bench_entries = [
+            entry
+            for entry in manifest
+            if entry.attrib["path"].startswith(".bench/")
+        ]
+        self.assertEqual(
+            [entry.attrib["path"] for entry in bench_entries], [".bench/"]
+        )
+        self.assertEqual(bench_entries[0].attrib["action"], "skipped")
+
+    def test_gitignore_wildcard_negation_prunes_unrelated_subdirectory(self) -> None:
+        self.write(".gitignore", "temp/\n!temp/keep*.txt\n")
+        self.write("temp/keep-one.txt", "keep")
+        self.write("temp/drop.txt", "drop")
+        self.write("temp/nested/keep.txt", "nested")
+
+        pack_project(self.source, self.output)
+
+        self.assertEqual(self.action("temp/keep-one.txt"), "included")
+        self.assertEqual(self.action("temp/drop.txt"), "skipped")
+        self.assertEqual(self.action("temp/nested/"), "skipped")
+        self.assertNotIn("temp/nested/keep.txt", self.entries())
+
+    def test_gitignore_double_star_negation_reaches_nested_files(self) -> None:
+        self.write(".gitignore", "temp/\n!temp/**/keep.txt\n")
+        self.write("temp/keep.txt", "keep")
+        self.write("temp/drop.txt", "drop")
+        self.write("temp/nested/keep.txt", "keep")
+        self.write("temp/nested/drop.txt", "drop")
+        self.write("temp/nested/deeper/keep.txt", "keep")
+
+        pack_project(self.source, self.output)
+
+        for path in (
+            "temp/keep.txt",
+            "temp/nested/keep.txt",
+            "temp/nested/deeper/keep.txt",
+        ):
+            self.assertEqual(self.action(path), "included")
+        for path in ("temp/drop.txt", "temp/nested/drop.txt"):
+            self.assertEqual(self.action(path), "skipped")
+
+    def test_gitignore_unanchored_negation_keeps_matching_descendants(self) -> None:
+        self.write(".gitignore", ".bench/\n!keep.txt\n")
+        self.write(".bench/keep.txt", "keep")
+        self.write(".bench/drop.txt", "drop")
+
+        pack_project(self.source, self.output)
+
+        self.assertEqual(self.action(".bench/keep.txt"), "included")
+        self.assertEqual(self.action(".bench/drop.txt"), "skipped")
+        self.assertNotIn(".bench/", self.entries())
+
     def test_no_gitignore_keeps_config_excludes(self) -> None:
         self.write(".gitignore", "ignored.txt\n")
         self.write("ignored.txt", "visible")

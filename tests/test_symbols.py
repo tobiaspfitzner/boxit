@@ -99,13 +99,15 @@ class SymbolTests(unittest.TestCase):
         self.assertEqual(reason, "symbol summary")
         self.assertIn("import os", rendered)
         self.assertIn("@boxit-summary", rendered)
-        self.assertIn("def small(): pass", rendered)
+        self.assertIn("def small(): ...", rendered)
         self.assertEqual(warnings, [])
 
         with patch("boxit.symbols._request_json") as request:
             focused, action, _, _ = self.render(text, focus=("big",))
-        self.assertEqual(focused, text)
-        self.assertIsNone(action)
+        self.assertIn("def big():", focused)
+        self.assertIn("return value", focused)
+        self.assertIn("def small(): ...", focused)
+        self.assertEqual(action, "outline")
         request.assert_not_called()
 
     def test_js_class_methods_and_focus(self) -> None:
@@ -179,7 +181,8 @@ class SymbolTests(unittest.TestCase):
             "export declare function make(): string;\n"
             "export declare function build(): BuildResult & { error?: string };\n"
             "export declare function load(): Promise<{ value: string }>;\n"
-            "export declare const value: number;\n",
+            "export declare const value: number;\n"
+            "export default interface Foo { value: string; }\n",
             encoding="utf-8",
         )
         (self.source / ".boxit").mkdir()
@@ -208,8 +211,11 @@ class SymbolTests(unittest.TestCase):
         self.assertEqual(contents["arrows.ts"].count("@boxit-summary"), 2)
         self.assertIn("let a = 1, b = 2;", contents["multi.js"])
         self.assertIn("const expression = x => x + 1;", contents["arrows.ts"])
-        self.assertIn("registerChart({});", contents["runtime.js"])
+        self.assertNotIn("registerChart({});", contents["runtime.js"])
+        self.assertIn("/* ... */", contents["runtime.js"])
         self.assertIn("export declare function make(): string;", contents["types.d.ts"])
+        self.assertIn("export default interface Foo { value: string; }", contents["types.d.ts"])
+        self.assertNotIn("export default null", contents["types.d.ts"])
         self.assertNotIn("@boxit-summary", contents["types.d.ts"])
 
     def test_js_same_line_declarations_keep_distinct_bodies(self) -> None:
@@ -267,6 +273,83 @@ class SymbolTests(unittest.TestCase):
         self.assertIn("promiseBig(): Promise<{ value: number }>", rendered)
         self.assertNotIn("return { value }", rendered)
         self.assertNotIn("Promise.resolve", rendered)
+
+    def test_js_parent_symbol_summary(self) -> None:
+        text = (
+            "export function outer() {\n"
+            + big_js_function("inner").replace("export function inner", "function inner")
+            + "  return inner();\n}\n"
+        )
+        with patch("boxit.symbols._request_json", return_value=response_with_content(summary_content())):
+            rendered, action, _, warnings = self.render(
+                text, "parent.js", AIConfig(symbol_min_tokens=1, workers=1, cache=False)
+            )
+        self.assertEqual(action, "summarized")
+        self.assertEqual(warnings, [])
+        self.assertEqual(rendered.count("@boxit-summary"), 1)
+        self.assertIn("export function outer()", rendered)
+        self.assertNotIn("function inner", rendered)
+
+    def test_js_mixed_focus_preserves_focused_child(self) -> None:
+        text = (
+            "export function outer() {\n"
+            + big_js_function("inner").replace("export function inner", "function inner")
+            + big_js_function("sibling").replace("export function sibling", "function sibling")
+            + "  return inner();\n}\n"
+        )
+        with patch("boxit.symbols._request_json", return_value=response_with_content(summary_content())):
+            rendered, action, _, warnings = self.render(
+                text, "mixed.js", AIConfig(symbol_min_tokens=1, workers=1, cache=False), focus=("inner",)
+            )
+        self.assertEqual(action, "summarized")
+        self.assertEqual(warnings, [])
+        self.assertIn("export function outer()", rendered)
+        self.assertIn("function inner()", rendered)
+        self.assertIn("let value = 1;", rendered)
+        self.assertIn("function sibling(){/* @boxit-summary", rendered)
+
+    def test_js_top_level_ballast_compaction(self) -> None:
+        text = (
+            'import { thing } from "./thing";\n'
+            "export const BIG_CSS = `" + "x" * 5000 + "`;\n"
+            "if (ready) { registerChart({}); }\n"
+            "test(\"example\", () => { console.log(\"x\"); });\n"
+            "export function small() { return 1; }\n"
+        )
+        with patch("boxit.symbols._request_json") as request:
+            rendered, action, _, warnings = self.render(
+                text, "ballast.js", AIConfig(symbol_min_tokens=400, workers=1, cache=False)
+            )
+        request.assert_not_called()
+        self.assertEqual(action, "outline")
+        self.assertEqual(warnings, [])
+        self.assertIn('import { thing } from "./thing";', rendered)
+        self.assertIn("export const BIG_CSS = null;", rendered)
+        self.assertIn("/* ... */", rendered)
+        self.assertIn("export function small() {}", rendered)
+        self.assertNotIn("registerChart", rendered)
+
+    def test_python_top_level_ballast_preserves_docstring(self) -> None:
+        text = (
+            '"""Module docstring."""\n'
+            'BIG = "' + "x" * 500 + '"\n'
+            "print(BIG)\n"
+            "def big():\n"
+            "    value = 1\n"
+            + "".join(f"    value += {index}\n" for index in range(2, 22))
+            + "    return value\n"
+        )
+        with patch("boxit.symbols._request_json", return_value=response_with_content(summary_content())):
+            rendered, action, _, warnings = self.render(
+                text, "ballast.py", AIConfig(symbol_min_tokens=1, workers=1, cache=False)
+            )
+        self.assertEqual(action, "summarized")
+        self.assertEqual(warnings, [])
+        self.assertIn('"""Module docstring."""', rendered)
+        self.assertIn("BIG = ...", rendered)
+        self.assertIn("def big():", rendered)
+        self.assertIn("@boxit-summary", rendered)
+        ast.parse(rendered)
 
     def test_deep_nested_js_symbols_fall_back_safely(self) -> None:
         text = "".join(f"function f{index}() {{\n" for index in range(150)) + "return 1;\n" + "}\n" * 150
@@ -349,20 +432,7 @@ class SymbolTests(unittest.TestCase):
         self.assertTrue(any("missing key 'role'" in warning for warning in warnings))
 
     def test_partial_symbol_failure_keeps_success_and_stub(self) -> None:
-        statements = "  let value = 1;\n" + "".join(
-            f"  value += {index};\n" for index in range(2, 22)
-        )
-        text = (
-            "export function outer() {\n"
-            + statements
-            + "  function first() {\n"
-            + statements.replace("  ", "    ")
-            + "    return 1;\n  }\n"
-            + "  function second() {\n"
-            + statements.replace("  ", "    ")
-            + "    return 2;\n  }\n"
-            + "  return first();\n}\n"
-        )
+        text = big_js_function("first") + big_js_function("second")
 
         def fake_request(config, payload, *args, **kwargs):
             symbol = json.loads(payload["messages"][0]["content"])["symbol"]
@@ -509,7 +579,7 @@ class SymbolTests(unittest.TestCase):
         with patch("boxit.symbols._request_json", side_effect=lambda *args, **kwargs: response_with_content(summary_content())):
             rendered, action, _, _ = self.render(text)
         self.assertEqual(action, "summarized")
-        self.assertIn("if True:", rendered)
+        self.assertIn("def outer():", rendered)
         self.assertIn("@boxit-summary", rendered)
         with patch("boxit.symbols._request_json") as request:
             focused, action, _, _ = self.render(text, focus=("inner",))

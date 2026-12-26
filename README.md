@@ -116,6 +116,7 @@ Imports, exports, small symbols, and focused symbols retain their original code.
 [ai]
 endpoint = "http://127.0.0.1:11434/v1"
 model = "llama3.2"
+timeout = 30.0
 summarize_over_tokens = 12000
 cache = true
 symbol_min_tokens = 400
@@ -123,7 +124,7 @@ workers = 4
 cache_dir = ".boxit/cache"
 ```
 
-Triage expects a strict JSON object mapping paths to `full`, `outline`, `summary`, or `metadata`. Invalid responses and timeouts fall back to the deterministic heuristic with a warning. Overflow summaries use `action="summarized"` and preserve the original token estimate. The API key is read only from `BOXIT_AI_API_KEY`; the configured cache directory (`.boxit/cache` by default) must be a project subdirectory, is excluded from packing, and is rejected as an output path.
+`timeout` accepts positive integer or float values; booleans and non-positive values are rejected. Triage expects a strict JSON object mapping paths to `full`, `outline`, `summary`, or `metadata`. Invalid responses and timeouts fall back to the deterministic heuristic with a warning. Overflow summaries use `action="summarized"` and preserve the original token estimate. The API key is read only from `BOXIT_AI_API_KEY`; the configured cache directory (`.boxit/cache` by default) must be a project subdirectory, is excluded from packing, and is rejected as an output path.
 
 Project-specific defaults live in `.boxit/config.toml`:
 
@@ -208,7 +209,7 @@ uv run python benchmarks/bench.py run /path/to/showkit \
   --report-md .bench/showkit-qa.md
 ```
 
-`--model` is required with `--qa`; the API key is read only from `BOXIT_AI_API_KEY`. QA scores use case-insensitive `must_mention` matches, with an optional separate 0/1/2 judge score. Modes above the context limit are marked `context_exceeded`. Local QA sets, snapshots, and reports belong under `.bench/`, which is gitignored.
+`--model` is required with `--qa`; `--timeout` defaults to 30.0 seconds and is used for QA, judge, and symbol-summary requests. The API key is read only from `BOXIT_AI_API_KEY`. QA scores use case-insensitive `must_mention` matches, with an optional separate 0/1/2 judge score. Modes above the context limit are marked `context_exceeded`. Local QA sets, snapshots, and reports belong under `.bench/`, which is gitignored.
 
 For a fast offline regression check, the five-file synthetic fixture and snapshot comparison are also available:
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import math
 import os
 import re
 import subprocess
@@ -25,7 +26,7 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from boxit.ai import DEFAULT_ENDPOINT  # noqa: E402
+from boxit.ai import DEFAULT_ENDPOINT, DEFAULT_TIMEOUT  # noqa: E402
 from boxit.budget import parse_budget, parse_focus  # noqa: E402
 from boxit.config import PackConfig, load_config  # noqa: E402
 from boxit.outline import JS_TS_SUFFIXES, OUTLINE_SUFFIXES  # noqa: E402
@@ -73,6 +74,16 @@ def _nonnegative_int(value: str) -> int:
         raise argparse.ArgumentTypeError("must be an integer") from exc
     if number < 0:
         raise argparse.ArgumentTypeError("must be greater than or equal to 0")
+    return number
+
+
+def _positive_float(value: str) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise argparse.ArgumentTypeError("must be a positive number") from exc
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("must be a positive number")
     return number
 
 
@@ -133,10 +144,13 @@ def _run_mode(
     model: str | None,
     output: Path,
     symbol_override: bool | None = None,
+    timeout: float | None = None,
 ) -> tuple[dict[str, Any], str, ET.Element | None]:
     code_mode, budget, mode_focus, ai_config, symbol_summarize = _mode_options(
         mode, focus, config, endpoint, model
     )
+    if timeout is not None:
+        ai_config = replace(ai_config, timeout=timeout)
     if symbol_override is not None:
         symbol_summarize = symbol_override
     stats = PackStats()
@@ -298,7 +312,9 @@ def _completion_url(endpoint: str) -> str:
     return base if base.endswith("/chat/completions") else base + "/chat/completions"
 
 
-def _post_json(endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+def _post_json(
+    endpoint: str, payload: dict[str, Any], timeout: float = DEFAULT_TIMEOUT
+) -> dict[str, Any]:
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     api_key = os.environ.get("BOXIT_AI_API_KEY")
     if api_key:
@@ -309,7 +325,7 @@ def _post_json(endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
         headers=headers,
         method="POST",
     )
-    with urlopen(request, timeout=30) as response:
+    with urlopen(request, timeout=timeout) as response:
         data = json.loads(response.read().decode("utf-8"))
     if not isinstance(data, dict):
         raise ValueError("invalid AI response")
@@ -391,6 +407,7 @@ def _evaluate_qa(
     model: str,
     judge: bool,
     processed: int,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> tuple[dict[str, Any], float | None, float | None, list[str]]:
     results: list[dict[str, Any]] = []
     warnings: list[str] = []
@@ -404,7 +421,9 @@ def _evaluate_qa(
             "judge_score": None,
         }
         try:
-            answer = _response_text(_post_json(endpoint, _qa_request(content, question, model)))
+            answer = _response_text(
+                _post_json(endpoint, _qa_request(content, question, model), timeout=timeout)
+            )
         except (OSError, ValueError, TypeError) as exc:
             result["status"] = "error"
             result["error"] = str(exc)
@@ -419,7 +438,9 @@ def _evaluate_qa(
             if judge:
                 try:
                     judge_text = _response_text(
-                        _post_json(endpoint, _judge_request(question, answer, model))
+                        _post_json(
+                            endpoint, _judge_request(question, answer, model), timeout=timeout
+                        )
                     )
                 except (OSError, ValueError, TypeError) as exc:
                     result["judge_error"] = str(exc)
@@ -587,6 +608,7 @@ def _run_command(args: argparse.Namespace) -> int:
                     focus=focus,
                     endpoint=args.endpoint,
                     model=args.model,
+                    timeout=args.timeout,
                     output=temp / f"{len(records)}-{mode}-preflight.txt",
                     symbol_override=False,
                 )
@@ -605,6 +627,7 @@ def _run_command(args: argparse.Namespace) -> int:
                 focus=focus,
                 endpoint=args.endpoint,
                 model=args.model,
+                timeout=args.timeout,
                 output=temp / f"{len(records)}-{mode}.txt",
             )
             records[mode] = record
@@ -620,6 +643,7 @@ def _run_command(args: argparse.Namespace) -> int:
                     focus=(),
                     endpoint=args.endpoint,
                     model=args.model,
+                    timeout=args.timeout,
                     output=temp / "symbol-basis-full.txt",
                 )
             names = _symbol_names(full_files)
@@ -642,6 +666,7 @@ def _run_command(args: argparse.Namespace) -> int:
                     model=args.model or "",
                     judge=args.judge,
                     processed=record["est_tokens_processed"],
+                    timeout=args.timeout,
                 )
                 record["qa"] = qa
                 record["qa_score"] = score
@@ -734,6 +759,9 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--qa", type=Path, help="opt-in QA JSON list")
     run.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
     run.add_argument("--model", help="required with --qa")
+    run.add_argument(
+        "--timeout", type=_positive_float, default=DEFAULT_TIMEOUT, help="AI request timeout in seconds"
+    )
     run.add_argument("--max-context-tokens", type=_nonnegative_int, default=128000)
     run.add_argument("--judge", action="store_true", help="enable a 0/1/2 LLM judge")
     compare = subcommands.add_parser("compare", help="compare two JSON snapshots")

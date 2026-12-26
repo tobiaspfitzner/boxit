@@ -58,6 +58,29 @@ class BenchTests(unittest.TestCase):
         )
         return path
 
+    def test_timeout_option_and_post_json(self) -> None:
+        parser = bench._build_parser()
+        args = parser.parse_args(["run", str(FIXTURE)])
+        self.assertEqual(args.timeout, 30.0)
+        for value in ("0", "-1", "bad", "nan", "inf"):
+            with self.subTest(value=value), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    parser.parse_args(["run", str(FIXTURE), "--timeout", value])
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b'{"choices": []}'
+
+        with patch.object(bench, "urlopen", return_value=FakeResponse()) as request:
+            bench._post_json("http://localhost", {}, timeout=1.5)
+        self.assertEqual(request.call_args.kwargs["timeout"], 1.5)
+
     def test_offline_run_metrics_snapshot_and_report(self) -> None:
         snapshot = self.base / "snapshot.json"
         report = self.base / "report.md"
@@ -149,7 +172,7 @@ class BenchTests(unittest.TestCase):
         snapshot = self.base / "qa-snapshot.json"
         report = self.base / "qa-report.md"
 
-        def fake_post(endpoint, payload):
+        def fake_post(endpoint, payload, timeout=30.0):
             prompt = payload["messages"][0]["content"]
             content = "2" if prompt.startswith("Judge") else "Alpha"
             return {"choices": [{"message": {"content": content}}]}
@@ -166,6 +189,8 @@ class BenchTests(unittest.TestCase):
                     "--model",
                     "mock",
                     "--judge",
+                    "--timeout",
+                    "1.25",
                     "--save",
                     str(snapshot),
                     "--report-md",
@@ -176,6 +201,7 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(request.call_count, 2)
         for call in request.call_args_list:
             self.assertEqual(call.args[1]["temperature"], 0)
+            self.assertEqual(call.kwargs["timeout"], 1.25)
         record = json.loads(snapshot.read_text(encoding="utf-8"))["modes"]["full"]
         question = record["qa"]["questions"][0]
         self.assertEqual(question["base_score"], 0.5)
@@ -279,7 +305,10 @@ class BenchTests(unittest.TestCase):
 
         with (
             patch("boxit.ai.urlopen", return_value=FakeResponse()) as symbol_request,
-            patch.object(bench, "_post_json", return_value={"choices": [{"message": {"content": "big"}}]}) as qa_request,
+            patch.object(
+                bench, "_post_json", return_value={"choices": [{"message": {"content": "big"}}]}
+            ) as qa_request,
+            patch.object(bench, "pack_project", wraps=bench.pack_project) as pack_request,
         ):
             result, _, error = self.run_cli(
                 [
@@ -291,6 +320,8 @@ class BenchTests(unittest.TestCase):
                     str(qa),
                     "--model",
                     "mock",
+                    "--timeout",
+                    "2.5",
                     "--save",
                     str(snapshot),
                 ]
@@ -299,6 +330,11 @@ class BenchTests(unittest.TestCase):
         symbol_request.assert_called_once()
         qa_request.assert_called_once()
         self.assertEqual(qa_request.call_args.args[1]["temperature"], 0)
+        self.assertEqual(symbol_request.call_args.kwargs["timeout"], 2.5)
+        self.assertEqual(qa_request.call_args.kwargs["timeout"], 2.5)
+        self.assertEqual(pack_request.call_count, 3)
+        for call in pack_request.call_args_list:
+            self.assertEqual(call.kwargs["ai_config"].timeout, 2.5)
         record = json.loads(snapshot.read_text(encoding="utf-8"))["modes"]["symbol-summarize"]
         self.assertGreaterEqual(record["actions"]["symbol-summary"], 1)
         self.assertEqual(record["qa_score"], 1.0)

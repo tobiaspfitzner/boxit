@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -38,7 +39,7 @@ class AIError(Exception):
 def parse_ai_config(data: object) -> AIConfig:
     if not isinstance(data, dict):
         raise ValueError("[ai] must be a TOML table")
-    allowed = {"endpoint", "model", "summarize_over_tokens", "cache", "symbol_min_tokens", "workers", "cache_dir"}
+    allowed = {"endpoint", "model", "summarize_over_tokens", "cache", "symbol_min_tokens", "workers", "cache_dir", "timeout"}
     unknown = set(data) - allowed
     if unknown:
         raise ValueError(f"unknown [ai] config keys: {', '.join(sorted(unknown))}")
@@ -46,6 +47,7 @@ def parse_ai_config(data: object) -> AIConfig:
     model = data.get("model", DEFAULT_MODEL)
     threshold = data.get("summarize_over_tokens", DEFAULT_SUMMARIZE_OVER_TOKENS)
     cache = data.get("cache", True)
+    timeout = data.get("timeout", DEFAULT_TIMEOUT)
     symbol_min_tokens = data.get("symbol_min_tokens", 400)
     workers = data.get("workers", 4)
     cache_dir = data.get("cache_dir", ".boxit/cache")
@@ -57,6 +59,14 @@ def parse_ai_config(data: object) -> AIConfig:
         raise ValueError("summarize_over_tokens must be a non-negative integer")
     if type(cache) is not bool:
         raise ValueError("cache must be a boolean")
+    if type(timeout) not in (int, float):
+        raise ValueError("timeout must be a positive number")
+    try:
+        timeout = float(timeout)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError("timeout must be a positive number") from exc
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be a positive number")
     if type(symbol_min_tokens) is not int or symbol_min_tokens < 0:
         raise ValueError("symbol_min_tokens must be a non-negative integer")
     if type(workers) is not int or workers < 1:
@@ -76,6 +86,7 @@ def parse_ai_config(data: object) -> AIConfig:
         model=model.strip(),
         summarize_over_tokens=threshold,
         cache=cache,
+        timeout=timeout,
         symbol_min_tokens=symbol_min_tokens,
         workers=workers,
         cache_dir=cache_dir,

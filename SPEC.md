@@ -1,6 +1,6 @@
 # SPEC.md
 
-Status: Release 0.5.0 implementiert, getestet und global als `boxit 0.5.0` installiert; Git-Repository mit Remote `origin` auf GitHub, Branch `main`.
+Status: Release 0.6.0 implementiert, getestet und global als `boxit 0.6.0` installiert; Git-Repository mit Remote `origin` auf GitHub, Branch `main`.
 
 ## 1. Ziel und Nicht-Ziele
 
@@ -23,7 +23,7 @@ boxit pack [<quelle>] [-o <ziel.txt>] [--data-mode full|schema|schema+sample] [-
 - Budget-Stufen nach Determinismus: fokussierte und Core-Dateien bleiben full; Stufe 1: `test/`, `tests/`, `examples/`, `fixtures/` von full auf outline oder metadata, Stufe 2 übrige nicht-fokussierte Code-Dateien von full auf outline, Stufe 3 übrige nicht-fokussierte Nicht-Core-Dateien auf metadata mit `reason="budget limit"`, jeweils größte zuerst. Ist das Budget danach weiterhin nicht erreichbar, wird eine Warnung ausgegeben.
 - Ohne Budget, aber mit Focus bleiben fokussierte und Core-Dateien full; nicht-fokussierte outline-fähige Code-Dateien werden auf outline gesetzt.
 - `--ai` aktiviert Manifest-Triage nur zusammen mit `--focus` und/oder `--budget`; ohne diese Optionen und bei `--ai-model` allein wird kein Request ausgelöst, sondern eine Warnung ausgegeben. `--ai-summarize` aktiviert unabhängig Overflow-Summaries.
-- `[ai]` konfiguriert `endpoint` (Default `http://127.0.0.1:11434/v1`), `model` (Default `llama3.2`), `summarize_over_tokens` (Default 12000), `cache` (Default true), `symbol_min_tokens` (Default 400), `workers` (Default 4) und `cache_dir` (Default `.boxit/cache`; muss ein projekt lokales Unterverzeichnis sein, Root/absolute/`..`-Pfade sind ungültig). `BOXIT_AI_API_KEY` wird ausschließlich aus der Environment gelesen und nie in Config, Cache oder Output geschrieben.
+- `[ai]` konfiguriert `endpoint` (Default `http://127.0.0.1:11434/v1`), `model` (Default `llama3.2`), `summarize_over_tokens` (Default 12000), `cache` (Default true), `timeout` (Default 30.0; positive int/float, bool und <=0 sind ungültig), `symbol_min_tokens` (Default 400), `workers` (Default 4) und `cache_dir` (Default `.boxit/cache`; muss ein projekt lokales Unterverzeichnis sein, Root/absolute/`..`-Pfade sind ungültig). `BOXIT_AI_API_KEY` wird ausschließlich aus der Environment gelesen und nie in Config, Cache oder Output geschrieben.
 - Triage erwartet ein JSON-Objekt `Pfade -> full|outline|summary|metadata` (tolerant gegenüber Code-Fences und kurzem Prosa); nur bekannte inhaltshaltige Pfade und erlaubte Aktionen sind gültig. Gültige Triage ersetzt die deterministische Budget-Heuristik; ungültige Antworten, unbekannte Pfade/Aktionen, Timeout oder Netzwerkfehler führen mit Warnung zum deterministischen Fallback.
 - Overflow-Summaries verwenden strikt `est_tokens_original > summarize_over_tokens`; erfolgreich wird `action="summarized"` mit Reason `ai summary` und neuer `est_tokens` gesetzt, während `est_tokens_original` erhalten bleibt. Leere/ungültige Antworten, Timeout oder nicht kürzere Summaries fallen mit Warnung auf den deterministischen Content/Outline zurück.
 - `--symbol-summarize` aktiviert hybrid symbol-level Kompression für Python sowie JS/TS. Imports, Exports, kleine Symbole und fokussierte Symbole bleiben Originalcode. Große nicht-fokussierte Symbol-Bodies werden durch kompaktes JSON mit `role`, `calls` und `risks` ersetzt (`"""@boxit-summary …"""` in Python, `/* @boxit-summary … */` in JS/TS). Ungültige Antworten, Timeouts oder nicht kürzere Summaries fallen mit konkretem Warngrund auf Outline-Stubs für betroffene Bodies zurück. Bei totalem Symbol-AI-Ausfall wird nach Möglichkeit auf einen kompakten deterministischen Datei-Outline zurückgefallen; fokussierte Symbole bleiben geschützt. Teilfehler behalten erfolgreiche Summaries und ersetzen nur die fehlgeschlagenen Bodies. JS-Marker escapen `/` als `\/`, damit Summary-Werte nicht aus dem Kommentar ausbrechen. Erfolg verwendet `action="summarized"` und Reason `symbol summary`. Der Symbol-Scanner fällt bei mehr als 100 verschachtelten JS/TS-Symbolen konservativ auf Fulltext zurück.
@@ -84,7 +84,7 @@ Schematisches Beispiel (verkürzt):
 
 ## 4. Dateitypen und Verarbeitung
 
-| Typ | v0.5.0-Verhalten |
+| Typ | v0.6.0-Verhalten |
 |---|---|
 | Code und Text | Volltext aufnehmen, XML-escapen. TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`) verwendet `text/typescript`. Unter `code_mode=outline` werden Python via `ast` und JS/TS via deterministischem Lexer/Scanner für `.js`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.jsx` gekürzt; nur Lexer-/Klammerfehler, keine Deklarationen oder nicht kürzere Outlines fallen auf den Originaltext zurück. Gültige Top-Level-Laufzeitblöcke werden übersprungen. `.mts`/`.cts` und andere generische Textdateien bleiben full. |
 | JSON | Schema/Struktur und je nach Modus vollständige Daten, nur Schema oder deterministische Stichprobe. Ist der komprimierte Output >= Originaltext, erfolgt ein Full-Text-Fallback mit `action="included"`. |

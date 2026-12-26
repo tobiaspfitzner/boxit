@@ -124,6 +124,42 @@ class Issue4Tests(unittest.TestCase):
             mocked.assert_not_called()
             self.assertIn("no effect", stderr)
 
+    def test_ai_timeout_config_and_request(self) -> None:
+        self.assertEqual(parse_ai_config({}).timeout, 30.0)
+        for value in (1, 1.5, 2.0):
+            with self.subTest(value=value):
+                timeout = parse_ai_config({"timeout": value}).timeout
+                self.assertEqual(timeout, float(value))
+                self.assertIsInstance(timeout, float)
+
+        for value in (
+            True,
+            False,
+            0,
+            0.0,
+            -1,
+            -0.5,
+            "30",
+            None,
+            [],
+            {},
+            float("nan"),
+            float("inf"),
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    parse_ai_config({"timeout": value})
+
+        self.write(".boxit/config.toml", "[ai]\ntimeout = 2\n")
+        self.assertEqual(load_config(self.source).ai.timeout, 2.0)
+
+        config = AIConfig(cache=False, timeout=1.25)
+        with patch(
+            "boxit.ai.urlopen", return_value=FakeResponse(response_with_content("summary"))
+        ) as mocked:
+            _request_json(config, {}, "timeout-key", self.base / "cache", source_root=self.base)
+        self.assertEqual(mocked.call_args.kwargs["timeout"], 1.25)
+
     def test_symbol_json_fences_and_schema_normalization(self) -> None:
         cases = [
             (

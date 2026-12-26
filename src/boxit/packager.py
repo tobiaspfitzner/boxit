@@ -10,6 +10,7 @@ import sys
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -628,7 +629,7 @@ def _collect_files(
 ) -> tuple[list[FileResult], list[str]]:
     results: list[FileResult] = []
     warnings: list[str] = []
-    exclude_spec, has_negations = _exclude_spec(source, use_gitignore, exclude)
+    exclude_spec, negations = _exclude_spec(source, use_gitignore, exclude)
     cache_relative = (
         cache_dir.relative_to(source).as_posix()
         if cache_dir is not None
@@ -668,8 +669,8 @@ def _collect_files(
                 )
             elif (
                 exclude_spec is not None
-                and not has_negations
                 and exclude_spec.match_file(f"{relative}/")
+                and not _negation_can_reinclude(negations, relative)
             ):
                 warnings.append(f"{relative}/: skipped by exclude rules")
                 results.append(
@@ -762,7 +763,7 @@ def _raise_os_error(error: OSError) -> None:
 
 def _exclude_spec(
     source: Path, use_gitignore: bool, exclude: tuple[str, ...]
-) -> tuple[pathspec.PathSpec | None, bool]:
+) -> tuple[pathspec.PathSpec | None, tuple[pathspec.Pattern, ...]]:
     lines: list[str] = []
     if use_gitignore:
         gitignore = source / ".gitignore"
@@ -774,13 +775,85 @@ def _exclude_spec(
             lines.extend(_read_text(gitignore, "utf-8-sig").splitlines())
     lines.extend(exclude)
     if not lines:
-        return None, False
-    has_negations = any(
-        line.strip().startswith("!")
-        for line in lines
-        if line.strip() and not line.strip().startswith("#")
-    )
-    return pathspec.PathSpec.from_lines("gitignore", lines), has_negations
+        return None, ()
+    spec = pathspec.PathSpec.from_lines("gitignore", lines)
+    negations = tuple(pattern for pattern in spec.patterns if pattern.include is False)
+    return spec, negations
+
+
+@lru_cache(maxsize=128)
+def _negation_parts(
+    raw: str,
+) -> tuple[tuple[str, ...], tuple[pathspec.Pattern | None, ...]]:
+    if raw.startswith("!"):
+        raw = raw[1:]
+    if not raw.endswith("\\ "):
+        raw = raw.rstrip()
+    rooted = raw.startswith("/")
+    if rooted:
+        raw = raw[1:]
+    if raw in {"", "/"}:
+        return ("**",), (None,)
+    parts = raw.split("/")
+    if not rooted and (
+        len(parts) == 1 or (len(parts) == 2 and not parts[1])
+    ):
+        if parts[0] != "**":
+            parts.insert(0, "**")
+    if parts and not parts[-1]:
+        parts[-1] = "**"
+    compacted: list[str] = []
+    for part in parts:
+        if part == "**" and compacted and compacted[-1] == "**":
+            continue
+        compacted.append(part)
+    if not compacted or any(not part for part in compacted):
+        return ("**",), (None,)
+    try:
+        matchers = tuple(
+            None
+            if part == "**"
+            else pathspec.PathSpec.from_lines("gitignore", [f"/{part}"]).patterns[0]
+            for part in compacted
+        )
+    except ValueError:
+        return ("**",), (None,)
+    return tuple(compacted), matchers
+
+
+def _negation_can_reinclude(
+    patterns: tuple[pathspec.Pattern, ...], directory: str
+) -> bool:
+    directory_parts = directory.split("/")
+    for pattern in patterns:
+        raw = pattern.pattern
+        if not isinstance(raw, str):
+            return True
+        parts, matchers = _negation_parts(raw)
+
+        @lru_cache(maxsize=None)
+        def matches(pattern_index: int, directory_index: int) -> bool:
+            if pattern_index == len(parts):
+                # A final '*' matches only its segment, not its descendants.
+                return parts[-1] != "*"
+            if directory_index == len(directory_parts):
+                return True
+            part = parts[pattern_index]
+            if part == "**":
+                return any(
+                    matches(pattern_index + 1, directory_index + offset)
+                    for offset in range(len(directory_parts) - directory_index + 1)
+                )
+            matcher = matchers[pattern_index]
+            return (
+                matcher is not None
+                and matcher.match_file(directory_parts[directory_index]) is not None
+                and matches(pattern_index + 1, directory_index + 1)
+            )
+
+        if matches(0, 0):
+            return True
+    return False
 
 
 def _process_file(

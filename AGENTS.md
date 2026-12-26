@@ -1,7 +1,7 @@
 # AGENTS.md
 
 ## Ziel
-Lokales Python-CLI `boxit` (Release 0.5.0), das einen Projektordner mit gemischten Dateitypen in eine KI-lesbare UTF-8-`.txt`-Datei mit XML-Tags und Manifest packt. Lokale LLM-Zusammenfassungen sind optional über `--ai`/`--ai-summarize` und Symbol-Hybrid-Kompression über `--symbol-summarize` verfügbar.
+Lokales Python-CLI `boxit` (Release 0.6.0), das einen Projektordner mit gemischten Dateitypen in eine KI-lesbare UTF-8-`.txt`-Datei mit XML-Tags und Manifest packt. Lokale LLM-Zusammenfassungen sind optional über `--ai`/`--ai-summarize` und Symbol-Hybrid-Kompression über `--symbol-summarize` verfügbar.
 
 ## Tech Stack und Befehle
 - Python mit `uv`; Laufzeit: Standardbibliothek, `pypdf`, `pathspec`, `openpyxl`, `python-docx`, `pyarrow`.
@@ -15,7 +15,7 @@ Lokales Python-CLI `boxit` (Release 0.5.0), das einen Projektordner mit gemischt
 - Token-Report: `boxit --report` (Top 5; automatisch über 50.000 verarbeitete Tokens, Warnung über 150.000)
 - Code-Outline: `boxit --code-mode outline` oder `[pack] code_mode = "outline"`; Default `full`, CLI hat Vorrang.
 - Budget/Fokus: `boxit --budget 120k --focus export,chart`; `k` bedeutet 1000 Tokens, Focus-Matching ist case-insensitive.
-- Symbol-Hybrid: `boxit --symbol-summarize`; `[ai] symbol_min_tokens = 400`, `workers = 4`, `cache_dir = ".boxit/cache"`.
+- Symbol-Hybrid: `boxit --symbol-summarize`; `[ai] symbol_min_tokens = 400`, `workers = 4`, `cache_dir = ".boxit/cache"`, `timeout = 30.0`.
 - CI: `.github/workflows/ci.yml` für Pushs auf `main` und Pull Requests
 - Release: `.github/workflows/release.yml` für Tags `v*.*.*`; Tag muss zur Version in `pyproject.toml` passen
 - Kein separates Lint-Tool; der Syntaxcheck bleibt der minimale statische Check.
