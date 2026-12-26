@@ -16,4 +16,5 @@ def count_exact_tokens(text: str, encoding: str = "o200k_base") -> int:
     except ImportError as exc:
         raise ValueError(_EXACT_TOKEN_ERROR) from exc
 
-    return len(tiktoken.get_encoding(encoding).encode(text))
+    enc = tiktoken.get_encoding(encoding)
+    return len(enc.encode(text, disallowed_special=()))

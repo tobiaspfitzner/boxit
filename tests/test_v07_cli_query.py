@@ -224,7 +224,9 @@ class V07CliQueryTests(unittest.TestCase):
             "    return result\n",
         )
         encoding = Mock()
-        encoding.encode.side_effect = lambda text: list(text.encode("utf-8"))
+        encoding.encode.side_effect = (
+            lambda text, disallowed_special=(): list(text.encode("utf-8"))
+        )
         tiktoken = types.ModuleType("tiktoken")
         tiktoken.get_encoding = Mock(return_value=encoding)
         with patch.dict(sys.modules, {"tiktoken": tiktoken}):
@@ -259,6 +261,33 @@ class V07CliQueryTests(unittest.TestCase):
         self.assertIn("Exact token counting requires tiktoken", stderr)
         self.assertIn("uv tool install", stderr)
         self.assertNotIn("Traceback", stderr)
+
+    def test_count_exact_tokens_allows_literal_special_tokens(self) -> None:
+        from boxit.tokens import count_exact_tokens
+
+        text = "prefix <|endoftext|> suffix"
+
+        def fake_encode(
+            value: str,
+            *,
+            disallowed_special: tuple[str, ...] | str = "all",
+        ) -> list[int]:
+            if disallowed_special != () and "<|endoftext|>" in value:
+                raise ValueError(
+                    "Encountered text corresponding to disallowed special token '<|endoftext|>'."
+                )
+            return list(value.encode("utf-8"))
+
+        encoding = Mock()
+        encoding.encode.side_effect = fake_encode
+        tiktoken = types.ModuleType("tiktoken")
+        tiktoken.get_encoding = Mock(return_value=encoding)
+        with patch.dict(sys.modules, {"tiktoken": tiktoken}):
+            count = count_exact_tokens(text)
+
+        self.assertEqual(count, len(text.encode("utf-8")))
+        tiktoken.get_encoding.assert_called_once_with("o200k_base")
+        encoding.encode.assert_called_once_with(text, disallowed_special=())
 
     def test_read_auto_modes_for_code_json_and_binary(self) -> None:
         self.write(
