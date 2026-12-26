@@ -663,14 +663,19 @@ def extract_cst_nodes(tree: Tree, source_bytes: bytes, spec: LanguageSpec) -> Ex
         if lang_id in {"cpp", "cuda"} and ntype == "template_declaration":
             inner = None
             for child in node.named_children:
-                if child.type not in {"template_parameter_list", "requires_clause", "comment"}:
+                if child.type not in {
+                    "template_parameter_list",
+                    "requires_clause",
+                    "comment",
+                    "ERROR",
+                }:
                     inner = child
                     break
             if inner is not None:
                 stack.append(
                     ("enter", inner, outer_node, start_byte, start_point, parent_qualname, container_kind, target_buf)
                 )
-            continue
+                continue
 
         # --- Imports / Includes / Using / Package ---
         if lang_id == "csharp" and ntype == "file_scoped_namespace_declaration":
@@ -1004,27 +1009,28 @@ def extract_cst_nodes(tree: Tree, source_bytes: bytes, spec: LanguageSpec) -> Ex
 
         elif lang_id in {"c", "cpp", "cuda"}:
             if ntype == "namespace_definition":
-                name = _node_text(node.child_by_field_name("name"), source_bytes) or "(anonymous)"
                 body = node.child_by_field_name("body")
-                b_start, b_end, braced = _body_span(body, source_bytes)
-                qname = _qualname(parent_qualname, name, lang_id)
-                start_line, end_line = _line_range(start_byte, end_byte, start_point, end_point, source_bytes)
-                extracted = {
-                    "kind": "namespace",
-                    "name": name,
-                    "qualname": qname,
-                    "start_byte": start_byte,
-                    "end_byte": end_byte,
-                    "start_line": start_line,
-                    "end_line": end_line,
-                    "body_start_byte": b_start,
-                    "body_end_byte": b_end,
-                    "parent_qualname": parent_qualname,
-                    "is_container": body is not None,
-                    "has_braced_body": braced,
-                }
-                recurse_node = body
-                next_container_kind = "namespace"
+                if body is not None:
+                    name = _node_text(node.child_by_field_name("name"), source_bytes) or "(anonymous)"
+                    b_start, b_end, braced = _body_span(body, source_bytes)
+                    qname = _qualname(parent_qualname, name, lang_id)
+                    start_line, end_line = _line_range(start_byte, end_byte, start_point, end_point, source_bytes)
+                    extracted = {
+                        "kind": "namespace",
+                        "name": name,
+                        "qualname": qname,
+                        "start_byte": start_byte,
+                        "end_byte": end_byte,
+                        "start_line": start_line,
+                        "end_line": end_line,
+                        "body_start_byte": b_start,
+                        "body_end_byte": b_end,
+                        "parent_qualname": parent_qualname,
+                        "is_container": True,
+                        "has_braced_body": braced,
+                    }
+                    recurse_node = body
+                    next_container_kind = "namespace"
             elif ntype in {"class_specifier", "struct_specifier", "union_specifier", "enum_specifier"}:
                 body = node.child_by_field_name("body")
                 if body is not None:

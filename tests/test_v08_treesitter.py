@@ -433,6 +433,130 @@ class V08TreeSitterTests(unittest.TestCase):
             self.assertEqual(payload["symbol"], sym_name)
             self.assertIn(body_fragment, payload["content"])
 
+    def test_cpp_local_macro_error_outlines_surrounding_functions(self) -> None:
+        source = (
+            "#include <iostream>\n\n"
+            "int valid_before(int x) {\n"
+            "    int a = x * 2;\n"
+            "    int b = a + 3;\n"
+            "    return b;\n"
+            "}\n\n"
+            "SOME_WEIRD_MACRO(a, b, { unclosed )\n\n"
+            "int valid_after(int y) {\n"
+            "    int c = y * 3;\n"
+            "    int d = c + 4;\n"
+            "    return d;\n"
+            "}\n"
+        )
+        action, outlined, reason = outline_content(Path("mixed.cpp"), source)
+        self.assertEqual(action, "outline", reason)
+        self.assertIn("#include <iostream>", outlined)
+        self.assertIn("int valid_before(int x) { ... }", outlined)
+        self.assertIn("int valid_after(int y) { ... }", outlined)
+        self.assertNotIn("int b = a + 3;", outlined)
+        self.assertNotIn("int d = c + 4;", outlined)
+
+    def test_headers_with_guards_preproc_and_cuda_ifdef_are_outlined(self) -> None:
+        c_header = (
+            "#ifndef C_GUARD_H\n"
+            "#define C_GUARD_H\n"
+            "#include <stdint.h>\n"
+            "#ifdef __cplusplus\n"
+            'extern "C" {\n'
+            "#endif\n"
+            "MY_API int api_call(int a, int b) {\n"
+            "    int c = a + b;\n"
+            "    return c * 2;\n"
+            "}\n"
+            "static inline int fast_add(int x, int y) {\n"
+            "    int sum = x + y;\n"
+            "    return sum;\n"
+            "}\n"
+            "#ifdef __cplusplus\n"
+            "}\n"
+            "#endif\n"
+            "#endif\n"
+        )
+        action_h, outlined_h, reason_h = outline_content(Path("api.h"), c_header)
+        self.assertEqual(action_h, "outline", reason_h)
+        self.assertIn("#include <stdint.h>", outlined_h)
+        self.assertIn("api_call(int a, int b) { ... }", outlined_h)
+        self.assertIn("static inline int fast_add(int x, int y) { ... }", outlined_h)
+        self.assertNotIn("int c = a + b;", outlined_h)
+        self.assertNotIn("int sum = x + y;", outlined_h)
+
+        hpp_header = (
+            "#ifndef GUARD_HPP\n"
+            "#define GUARD_HPP\n"
+            "#include <vector>\n"
+            "namespace {\n"
+            "inline int anon_helper(int x) {\n"
+            "    int doubled = x * 2;\n"
+            "    return doubled + 1;\n"
+            "}\n"
+            "}\n"
+            'extern "C" {\n'
+            "int bridge_fn(int a) {\n"
+            "    int res = a + 10;\n"
+            "    return res;\n"
+            "}\n"
+            "}\n"
+            "template <typename T>\n"
+            "inline T clamp_val(T val) {\n"
+            "    if (val < 0) return 0;\n"
+            "    return val;\n"
+            "}\n"
+            "#endif\n"
+        )
+        action_hpp, outlined_hpp, reason_hpp = outline_content(Path("guard.hpp"), hpp_header)
+        self.assertEqual(action_hpp, "outline", reason_hpp)
+        self.assertIn("#include <vector>", outlined_hpp)
+        self.assertIn("namespace {", outlined_hpp)
+        self.assertIn("inline int anon_helper(int x) { ... }", outlined_hpp)
+        self.assertIn("int bridge_fn(int a) { ... }", outlined_hpp)
+        self.assertIn("inline T clamp_val(T val) { ... }", outlined_hpp)
+        self.assertNotIn("int doubled = x * 2;", outlined_hpp)
+        self.assertNotIn("int res = a + 10;", outlined_hpp)
+        self.assertNotIn("if (val < 0) return 0;", outlined_hpp)
+
+        cu_source = (
+            "#include <cuda_runtime.h>\n"
+            "#ifdef __CUDA_ARCH__\n"
+            "__global__ void saxpy_gpu(int n, float a, float *x, float *y) {\n"
+            "    int i = blockIdx.x * blockDim.x + threadIdx.x;\n"
+            "    if (i < n) y[i] = a * x[i] + y[i];\n"
+            "}\n"
+            "#elif defined(USE_FALLBACK)\n"
+            "void saxpy_alt(int n, float a, float *x, float *y) {\n"
+            "    for (int i = 0; i < n; ++i) y[i] = a * x[i] + y[i];\n"
+            "}\n"
+            "#else\n"
+            "void saxpy_cpu(int n, float a, float *x, float *y) {\n"
+            "    for (int i = 0; i < n; ++i) y[i] = a * x[i] + y[i];\n"
+            "}\n"
+            "#endif\n"
+        )
+        action_cu, outlined_cu, reason_cu = outline_content(Path("saxpy.cu"), cu_source)
+        self.assertEqual(action_cu, "outline", reason_cu)
+        self.assertIn("__global__ void saxpy_gpu(int n, float a, float *x, float *y) { ... }", outlined_cu)
+        self.assertIn("void saxpy_alt(int n, float a, float *x, float *y) { ... }", outlined_cu)
+        self.assertIn("void saxpy_cpu(int n, float a, float *x, float *y) { ... }", outlined_cu)
+        self.assertNotIn("blockIdx.x", outlined_cu)
+        self.assertNotIn("for (int i = 0;", outlined_cu)
+
+    def test_high_error_ratio_garbage_falls_back_to_full(self) -> None:
+        garbage = (
+            "} } } { { { ??? @@@ ### $$$ ^^^ &&&\n" * 6
+            + "int survivor(int x) {\n"
+            "    int y = x + 1;\n"
+            "    return y;\n"
+            "}\n"
+        )
+        action, content, reason = outline_content(Path("garbage.cpp"), garbage)
+        self.assertEqual(action, "included")
+        self.assertEqual(content, garbage)
+        self.assertEqual(reason, PARSE_ERROR_REASON)
+
 
 if __name__ == "__main__":
     unittest.main()

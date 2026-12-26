@@ -27,6 +27,7 @@ NOT_SHORTER_REASON = (
 PARSE_ERROR_REASON = "fallback to full: outline parse failed"
 NO_DECLARATIONS_REASON = "fallback to full: no supported outline declarations"
 UNSUPPORTED_REASON = "fallback to full: unsupported Python structure"
+_MAX_ERROR_BYTE_RATIO = 0.35
 
 _PY_CONTROL_CONTAINERS = frozenset(
     {
@@ -80,7 +81,7 @@ def outline_content(path: Path, text: str) -> tuple[str, str, str | None] | None
         return "included", text, hint
 
     extracted = extract_cst_nodes(tree, source_bytes, spec)
-    if extracted.has_syntax_error:
+    if _is_unrecoverable_parse_error(tree.root_node, source_bytes, extracted):
         return "included", text, PARSE_ERROR_REASON
 
     if spec.id == "python":
@@ -88,6 +89,91 @@ def outline_content(path: Path, text: str) -> tuple[str, str, str | None] | None
     if spec.id in {"js", "ts"}:
         return _js_ts_outline(text, tree.root_node, source_bytes, spec.display_name)
     return _brace_cst_outline(text, source_bytes, extracted)
+
+
+def _error_spans(root: Node) -> tuple[bool, list[tuple[int, int]]]:
+    """Return ``(root_is_unusable, outermost_error_byte_spans)`` iteratively."""
+    if root.type == "ERROR" or root.is_missing:
+        return True, [(root.start_byte, root.end_byte)]
+    spans: list[tuple[int, int]] = []
+    stack: list[Node] = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == "ERROR":
+            spans.append((node.start_byte, node.end_byte))
+            continue
+        stack.extend(node.children)
+    return False, spans
+
+
+def _uncovered_error_bytes(
+    error_spans: list[tuple[int, int]], extracted: ExtractedFile
+) -> int:
+    """Return bytes inside ERROR spans not recovered as valid declarations."""
+    recovered: list[tuple[int, int]] = [
+        (imp.start_byte, imp.end_byte) for imp in extracted.imports
+    ]
+    for node in extracted.walk():
+        if not node.is_container and node.body_start_byte is not None:
+            recovered.append((node.start_byte, node.end_byte))
+    recovered.sort()
+
+    merged_recovered: list[tuple[int, int]] = []
+    for start, end in recovered:
+        if merged_recovered and start <= merged_recovered[-1][1]:
+            prev_start, prev_end = merged_recovered[-1]
+            merged_recovered[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged_recovered.append((start, end))
+
+    total = 0
+    for err_start, err_end in error_spans:
+        span_len = max(1, err_end - err_start)
+        covered = 0
+        for rec_start, rec_end in merged_recovered:
+            if rec_end <= err_start:
+                continue
+            if rec_start >= err_end:
+                break
+            covered += min(err_end, rec_end) - max(err_start, rec_start)
+        total += max(0, span_len - covered)
+    return total
+
+
+def _has_collapsible_declaration(extracted: ExtractedFile) -> bool:
+    for node in extracted.walk():
+        if not node.is_container and node.has_braced_body and node.body_start_byte is not None:
+            return True
+        if (
+            node.is_container
+            and not node.children
+            and node.has_braced_body
+            and node.body_start_byte is not None
+            and node.body_end_byte is not None
+            and (node.body_end_byte - node.body_start_byte) > 240
+        ):
+            return True
+    return False
+
+
+def _is_unrecoverable_parse_error(
+    root: Node, source_bytes: bytes, extracted: ExtractedFile
+) -> bool:
+    if not extracted.has_syntax_error:
+        return False
+    if extracted.spec.id == "python":
+        return True
+    root_bad, error_spans = _error_spans(root)
+    if root_bad:
+        return True
+    if not extracted.nodes and not extracted.imports:
+        return True
+    error_bytes = _uncovered_error_bytes(error_spans, extracted)
+    if error_bytes / max(1, len(source_bytes)) > _MAX_ERROR_BYTE_RATIO:
+        return True
+    if error_spans and not extracted.imports and not _has_collapsible_declaration(extracted):
+        return True
+    return False
 
 
 def _decode(source_bytes: bytes, start: int, end: int) -> str:
