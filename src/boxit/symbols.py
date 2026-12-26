@@ -5,6 +5,7 @@ import hashlib
 from bisect import bisect_right
 import json
 import re
+import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -76,7 +77,9 @@ class _RelativeDepths:
 
 def _python_symbols(text: str, relative_path: str, focus: tuple[str, ...]) -> list[Symbol]:
     try:
-        tree = ast.parse(text.removeprefix("\ufeff"))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse(text.removeprefix("\ufeff"))
     except (SyntaxError, ValueError) as exc:
         raise ValueError(f"Python parse failed: {exc}") from exc
 
@@ -407,7 +410,9 @@ def _python_top_level_ballast(
     text: str, symbols: list[Symbol], minimum_tokens: int
 ) -> list[tuple[int, int, str, str, str]]:
     try:
-        tree = ast.parse(text.removeprefix("\ufeff"))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse(text.removeprefix("\ufeff"))
     except (SyntaxError, ValueError):
         return []
     data = text.encode("utf-8")

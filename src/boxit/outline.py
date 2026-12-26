@@ -4,6 +4,7 @@ import ast
 import copy
 import re
 import textwrap
+import warnings
 from pathlib import Path
 
 from .js_lexer import mask_js
@@ -41,7 +42,9 @@ def outline_content(path: Path, text: str) -> tuple[str, str, str | None] | None
 
 def _python_outline(text: str) -> tuple[str, str, str | None]:
     try:
-        tree = ast.parse(text.removeprefix("\ufeff"))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse(text.removeprefix("\ufeff"))
         parents = {
             child: parent
             for parent in ast.walk(tree)

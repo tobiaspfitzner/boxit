@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import warnings
 from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -216,7 +217,9 @@ def _run_mode(
 
 def _python_names(text: str) -> set[str]:
     try:
-        tree = ast.parse(text.removeprefix("\ufeff"))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse(text.removeprefix("\ufeff"))
     except (SyntaxError, ValueError):
         return set(PY_DECL_RE.findall(text))
     names = {

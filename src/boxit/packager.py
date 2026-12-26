@@ -135,6 +135,7 @@ _BINARY_SUFFIXES = {
     ".avi",
     ".bin",
     ".bmp",
+    ".bz2",
     ".dll",
     ".docx",
     ".dylib",
@@ -150,13 +151,16 @@ _BINARY_SUFFIXES = {
     ".parquet",
     ".so",
     ".tar",
+    ".tgz",
     ".ttf",
     ".wav",
     ".webp",
     ".woff",
     ".woff2",
     ".xlsx",
+    ".xz",
     ".zip",
+    ".zst",
 }
 _NOTEBOOK_DROP_KEYS = {"attachments", "execution_count", "outputs"}
 _XML_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
@@ -995,7 +999,11 @@ def _media_type(path: Path) -> str:
         return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     if suffix == ".parquet":
         return "application/vnd.apache.parquet"
-    guessed, _ = mimetypes.guess_type(path.name)
+    guessed, encoding = mimetypes.guess_type(path.name)
+    if encoding == "gzip":
+        return "application/gzip"
+    if encoding:
+        return "application/octet-stream"
     if guessed:
         return guessed
     if suffix in _TEXT_SUFFIXES:
@@ -1117,15 +1125,15 @@ def _metadata(path: Path) -> tuple[int, str]:
 
 def _is_text(path: Path, media_type: str) -> bool:
     suffix = path.suffix.lower()
+    if suffix in _BINARY_SUFFIXES:
+        return False
     if (
         suffix in _TEXT_SUFFIXES
         or media_type.startswith("text/")
         or media_type in _TEXT_MIME_TYPES
     ):
         return True
-    if suffix in _BINARY_SUFFIXES or media_type.startswith(
-        ("image/", "audio/", "video/", "font/")
-    ):
+    if media_type.startswith(("image/", "audio/", "video/", "font/")):
         return False
     try:
         with path.open("rb") as handle:
@@ -1370,7 +1378,11 @@ def _write_xml(root: ET.Element, output: Path) -> None:
         ) as handle:
             temporary = Path(handle.name)
             payload = ET.tostring(root, encoding="utf-8", xml_declaration=True)
-            handle.write(payload.replace(b"\r", b"&#13;"))
+            handle.write(
+                payload.replace(b"\r", b"&#13;")
+                .replace(b"\xe2\x80\xa8", b"&#x2028;")
+                .replace(b"\xe2\x80\xa9", b"&#x2029;")
+            )
         os.replace(temporary, output)
         temporary = None
     finally:
