@@ -146,6 +146,14 @@ class Issue4Tests(unittest.TestCase):
                 "{\"role\":\"does work\",\"calls\":\"helper\",\"risks\":\"risk\"}",
                 {"role": "does work", "calls": ["helper"], "risks": ["risk"]},
             ),
+            (
+                "{\"role\":\"does work\",\"calls\":[{\"name\":\"foo\"},{\"symbol\":\"bar\"}],\"risks\":[{\"risk\":\"risk one\"},{\"description\":\"risk two\"}]}",
+                {"role": "does work", "calls": ["foo", "bar"], "risks": ["risk one", "risk two"]},
+            ),
+            (
+                "{\"role\":\"does work\",\"calls\":{\"name\":\"foo\"},\"risks\":{\"description\":\"risk\"}}",
+                {"role": "does work", "calls": ["foo"], "risks": ["risk"]},
+            ),
         ]
         for content, expected in cases:
             with self.subTest(content=content):
@@ -157,6 +165,10 @@ class Issue4Tests(unittest.TestCase):
         with self.assertRaisesRegex(AIError, "calls.*list"):
             _parse_symbol_summary_response(
                 response_with_content("{\"role\":\"x\",\"calls\":[1]}")
+            )
+        with self.assertRaisesRegex(AIError, "calls.*list"):
+            _parse_symbol_summary_response(
+                response_with_content("{\"role\":\"x\",\"calls\":[{}]}")
             )
         with self.assertRaisesRegex(AIError, "JSON decode error"):
             _parse_symbol_summary_response(response_with_content("not json"))

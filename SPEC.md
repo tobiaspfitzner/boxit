@@ -12,10 +12,10 @@ Nicht Teil des MVP: Uploads und Base64-Binärpayloads. Lokale AI-Funktionen sind
 
 ```text
 boxit
-boxit pack [<quelle>] [-o <ziel.txt>] [--data-mode full|schema|schema+sample] [--sample-size N] [--no-gitignore] [--report] [--code-mode full|outline] [--budget N] [--focus BEGRIFFE] [--ai] [--ai-summarize] [--symbol-summarize] [--ai-model MODEL]
+boxit pack [<quelle>] [-o <ziel.txt>] [--data-mode full|schema|schema+sample] [--sample-size N] [--no-gitignore] [--report] [--code-mode full|outline] [--budget N] [--focus BEGRIFFE] [--ai] [--ai-summarize] [--symbol-summarize] [--ai-model MODEL] [--version]
 ```
 
-- Ohne Argumente packt `boxit` den aktuellen Ordner und schreibt standardmäßig `./boxit.txt` dorthin.
+- Ohne Argumente packt `boxit` den aktuellen Ordner und schreibt standardmäßig `./boxit.txt` dorthin. `--version` gibt die Paketversion aus.
 - `boxit pack` akzeptiert dieselben Defaults. Explizite CLI-Optionen haben Vorrang vor der Projekt-Config.
 - `--no-gitignore` deaktiviert nur die projektlocale `.gitignore`; harte Excludes bleiben aktiv.
 - `--code-mode full|outline` steuert Source-Outlines; Default `full`, explizite CLI-Option hat Vorrang vor `[pack] code_mode`. Der JS/TS-Lexer unterstützt Shebang, Kommentare, Strings, verschachtelte Template-Literale mit `${...}`, Regex-Literale, mehrzeilige Imports/Exports, exportierte Daten-/Arrow-Deklarationen sowie TypeScript `interface`/`type`/`declare`. Top-Level-Laufzeitblöcke werden übersprungen, ohne erkannte Deklarationen zu verlieren. Nur echte Lexer-/Klammerfehler, 0 extrahierte Deklarationen oder nicht kürzere Outlines fallen auf den Originaltext zurück.

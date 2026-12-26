@@ -19,12 +19,12 @@ from .outline import (
     _find_header_char,
     _find_type_assignment_outline,
     _has_top_level_comma_outline,
-    _import_export_end,
+    _outline_import_export_end,
     _is_declaration_start,
     _keyword_at,
     _mask_js,
     _outline_statement_end,
-    _static_import,
+    _outline_static_import,
     _skip_space,
     outline_content,
 )
@@ -286,13 +286,13 @@ def _js_symbols(text: str, relative_path: str, focus: tuple[str, ...]) -> list[S
                 index += 1
                 continue
             is_export = _keyword_at(masked, index, "export")
-            if _keyword_at(masked, index, "import") and _static_import(masked, index):
-                index = _import_export_end(masked, index, relative_depths)
+            if _keyword_at(masked, index, "import") and _outline_static_import(masked, index):
+                index = _outline_import_export_end(masked, relative_depths, index)
                 continue
             if is_export:
                 next_index = _skip_space(masked, index + len("export"))
                 if next_index < len(masked) and masked[next_index] in "{*":
-                    index = _import_export_end(masked, index, relative_depths)
+                    index = _outline_import_export_end(masked, relative_depths, index)
                     continue
 
             if relative_depths[index] == 0 and masked[index] in "([{" and index in pairs:

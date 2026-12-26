@@ -984,6 +984,15 @@ def _can_replace_output(path: Path, overwrite: str) -> bool:
 def _is_previous_boxit(path: Path) -> bool:
     if _is_secret(path):
         return False
+    try:
+        with path.open("rb") as handle:
+            prefix = handle.read(65536).lstrip()
+    except OSError:
+        return False
+    if prefix.startswith(b"\xef\xbb\xbf"):
+        prefix = prefix[3:].lstrip()
+    if not (prefix.startswith(b"<?xml") or prefix.startswith(b"<boxit")):
+        return False
     parser = ET.XMLPullParser(events=("start", "end"))
     depth = 0
     root_seen = False

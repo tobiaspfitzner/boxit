@@ -58,6 +58,12 @@ Explicit export:
 boxit pack <source> -o <target.txt>
 ```
 
+To print the installed version:
+
+```bash
+boxit --version
+```
+
 For a deterministic code outline:
 
 ```bash
@@ -167,7 +173,7 @@ uv run python -m compileall -q src tests benchmarks
 
 The deterministic, fully local core (`outline`, `budget`, and `focus`) is the recommended standard for large projects and needs no LLM preprocessing. `--symbol-summarize`, `--ai-summarize`, and `--ai` are optional opt-in add-ons.
 
-`benchmarks/bench.py` provides reproducible pack and optional QA measurements. The reference run uses showkit with **799,703 raw estimated tokens** and **59 JS/TS files**. Pack times below are rounded reference values; token metrics were reproduced with the benchmark at release time. QA scores are historical reference values from the local **10-question `--judge` artifact** (`.bench/showkit_final.json`, `mistral-small-latest`, 256k context), not a new focus-outline live run during release preparation.
+`benchmarks/bench.py` provides reproducible pack and optional QA measurements. The reference run uses showkit with **799,703 raw estimated tokens** and **59 JS/TS files**. Pack times are rounded reference values, and deterministic token metrics were reproduced with the benchmark. QA scores are from a 10-question judge evaluation using `mistral-small-latest` with a 256k context.
 
 | Mode | Pack Time | Est. Tokens | Token Savings | Code Fallback | QA Score | Efficiency (Score / 100k tok) |
 |---|---:|---:|---:|---:|---:|---:|
@@ -197,7 +203,8 @@ For the optional 10-question QA evaluation, provide a local QA JSON list and use
 uv run python benchmarks/bench.py run /path/to/showkit \
   --modes outline,budget-120k,focus-outline \
   --focus export,chart --qa .bench/showkit-qa.json \
-  --model mistral-small-latest --max-context-tokens 256000 --judge \
+  --model mistral-small-latest --endpoint https://api.mistral.ai/v1 \
+  --max-context-tokens 256000 --judge \
   --report-md .bench/showkit-qa.md
 ```
 
@@ -212,7 +219,7 @@ uv run python benchmarks/bench.py run benchmarks/fixture_mini \
 uv run python benchmarks/bench.py compare .bench/before.json .bench/after.json
 ```
 
-The default modes are `full,outline`; additional modes are comma-separated. Ebene A is fully offline. `symbol-summarize` without `--qa` is reported as `ai_opt_in_required` and makes no request. Optional Ebene-B QA is strictly opt-in.
+The default modes are `full,outline`; additional modes are comma-separated. Deterministic benchmarks are fully offline. `symbol-summarize` without `--qa` is reported as `ai_opt_in_required` and makes no request. Optional QA evaluation is strictly opt-in.
 
 ## License
 

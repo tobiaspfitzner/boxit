@@ -25,7 +25,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
       - name: Syntax check
-        run: uv run python -m compileall -q src tests
+        run: uv run python -m compileall -q src tests benchmarks
       - name: Run tests
         run: uv run python -m unittest discover -s tests -v
       - name: Check tag matches project version

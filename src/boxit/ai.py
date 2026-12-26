@@ -308,12 +308,32 @@ def _normalize_symbol_summary(value: object) -> dict[str, object]:
         item = value.get(key)
         if item is None:
             normalized[key] = []
-        elif isinstance(item, str):
-            normalized[key] = [item]
-        elif isinstance(item, list) and all(isinstance(entry, str) for entry in item):
-            normalized[key] = item
-        else:
-            raise AIError(f"invalid symbol summary: '{key}' must be a list of strings")
+            continue
+        if isinstance(item, (str, dict)):
+            item = [item]
+        if not isinstance(item, list):
+            raise AIError(f"invalid symbol summary: '{key}' must be a list")
+        entries = []
+        for entry in item:
+            if isinstance(entry, str):
+                entries.append(entry)
+                continue
+            if isinstance(entry, dict):
+                text = next(
+                    (
+                        entry[field].strip()
+                        for field in ("name", "symbol", "risk", "description")
+                        if isinstance(entry.get(field), str) and entry[field].strip()
+                    ),
+                    None,
+                )
+                if text is not None:
+                    entries.append(text)
+                    continue
+            raise AIError(
+                f"invalid symbol summary: '{key}' must be a list of strings or named objects"
+            )
+        normalized[key] = entries
     return normalized
 
 

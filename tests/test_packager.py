@@ -9,7 +9,7 @@ from xml.etree import ElementTree as ET
 
 from pypdf import PdfWriter
 
-from boxit.packager import _infer_json_schema, pack_project
+from boxit.packager import _infer_json_schema, _is_previous_boxit, pack_project
 
 
 class PackagerTests(unittest.TestCase):
@@ -211,6 +211,28 @@ class PackagerTests(unittest.TestCase):
             pack_project(self.source, output, overwrite="error")
 
         self.assertEqual(self.content("note.txt", output), "two")
+
+    def test_previous_boxit_prefix_check(self) -> None:
+        valid = self.base / "valid.txt"
+        valid.write_text(
+            '<?xml version="1.0"?>\n <boxit version="2"><manifest/><files/></boxit>',
+            encoding="utf-8",
+        )
+        self.assertTrue(_is_previous_boxit(valid))
+        bom = self.base / "bom.txt"
+        bom.write_bytes(
+            b'\xef\xbb\xbf \n<boxit version="2"><manifest/><files/></boxit>'
+        )
+        self.assertTrue(_is_previous_boxit(bom))
+        for name, content in {
+            "plain": "not xml",
+            "other-root": "<root/>",
+            "empty": "",
+        }.items():
+            with self.subTest(name=name):
+                path = self.base / f"{name}.txt"
+                path.write_text(content, encoding="utf-8")
+                self.assertFalse(_is_previous_boxit(path))
 
     def test_previous_bundle_is_skipped_when_output_is_elsewhere(self) -> None:
         self.write("note.txt", "unique-old-bundle-marker")
