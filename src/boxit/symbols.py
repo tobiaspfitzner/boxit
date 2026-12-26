@@ -1,35 +1,46 @@
+"""Unified tree-sitter symbol extraction and AI hybrid summarization."""
+
 from __future__ import annotations
 
-import ast
 import hashlib
-from bisect import bisect_right
 import json
-import re
-import warnings
+from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .ai import AIConfig, AIError, _parse_symbol_summary_response, _request_json
 from .budget import matches_focus
-from .outline import (
-    JS_TS_SUFFIXES,
-    OUTLINE_SUFFIXES,
-    _DECL_RE,
-    _delimiter_info,
-    _find_arrow_outline,
-    _find_header_char,
-    _find_type_assignment_outline,
-    _has_top_level_comma_outline,
-    _outline_import_export_end,
-    _is_declaration_start,
-    _keyword_at,
-    _mask_js,
-    _outline_statement_end,
-    _outline_static_import,
-    _skip_space,
-    outline_content,
+from .languages import (
+    ALL_LANGUAGE_SUFFIXES,
+    CstNode,
+    ExtractedFile,
+    LanguageSpec,
+    extract_cst_nodes,
+    parse_source,
 )
+from .outline import outline_content
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
+
+_CONTAINER_KINDS = frozenset(
+    {
+        "class",
+        "struct",
+        "union",
+        "enum",
+        "interface",
+        "trait",
+        "impl",
+        "namespace",
+        "module",
+        "record",
+    }
+)
+_NON_SUMMARIZABLE_KINDS = frozenset({"interface", "type", "enum", "export"})
+_MAX_SYMBOL_DEPTH = 100
 
 
 @dataclass
@@ -50,354 +61,160 @@ class Symbol:
         return self.path, self.name, self.start
 
 
-_METHOD_RE = re.compile(
-    r"(?P<prefix>(?:(?:static|async|get|set|abstract|declare|public|private|protected|readonly|override)\s+)*)"
-    r"(?P<name>[A-Za-z_$][\w$]*)\s*(?=\()"
-)
-_NON_METHOD_WORDS = {"if", "for", "while", "switch", "catch", "with", "return", "new"}
-
-
 def _tokens(chars: int) -> int:
     return (chars + 3) // 4
 
 
-class _RelativeDepths:
-    __slots__ = ("depths", "base")
-
-    def __init__(self, depths: list[int], base: int):
-        self.depths = depths
-        self.base = base
-
-    def __getitem__(self, index: int) -> int:
-        return self.depths[index] - self.base
-
-    def __len__(self) -> int:
-        return len(self.depths)
-
-
-def _python_symbols(text: str, relative_path: str, focus: tuple[str, ...]) -> list[Symbol]:
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", SyntaxWarning)
-            tree = ast.parse(text.removeprefix("\ufeff"))
-    except (SyntaxError, ValueError) as exc:
-        raise ValueError(f"Python parse failed: {exc}") from exc
-
-    data = text.encode("utf-8")
-    lines = data.splitlines(keepends=True)
-    starts = [0]
-    for line in lines:
-        starts.append(starts[-1] + len(line))
-
-    def byte_offset(line: int, column: int) -> int:
-        return starts[line - 1] + column
-
-    symbol_types = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-    parents = {
-        child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)
-    }
-    nodes = sorted(
-        (node for node in ast.walk(tree) if isinstance(node, symbol_types)),
-        key=lambda node: (node.lineno, node.col_offset),
-    )
-    child_map = {node: [] for node in nodes}
-    roots = []
-    for node in nodes:
-        ancestor = parents.get(node)
-        while ancestor is not None and not isinstance(ancestor, symbol_types):
-            ancestor = parents.get(ancestor)
-        if ancestor is None:
-            roots.append(node)
-        else:
-            child_map[ancestor].append(node)
-
-    def build(node: ast.AST, parent: str, ancestor_focus: bool) -> Symbol:
-        short_name = node.name
-        name = f"{parent}.{short_name}" if parent else short_name
-        own_focus = matches_focus(f"{relative_path} {name}", focus)
-        children = [
-            build(child, name, ancestor_focus or own_focus)
-            for child in child_map[node]
-        ]
-        focused = ancestor_focus or own_focus or any(child.focused for child in children)
-        body_start = byte_offset(node.body[0].lineno, node.body[0].col_offset)
-        body_end = byte_offset(node.end_lineno, node.end_col_offset)
-        start = byte_offset(node.lineno, node.col_offset)
-        end = byte_offset(node.end_lineno, node.end_col_offset)
-        kind = "class" if isinstance(node, ast.ClassDef) else "function"
-        return Symbol(
-            path=relative_path,
-            name=name,
-            kind=kind,
-            start=start,
-            end=end,
-            body_start=body_start,
-            body_end=body_end,
-            body=data[body_start:body_end].decode("utf-8"),
-            focused=focused,
-            children=children,
-        )
-
-    return [build(node, "", False) for node in roots]
+def _max_cst_depth(nodes: tuple[CstNode, ...]) -> int:
+    max_depth = 0
+    stack: list[tuple[CstNode, int]] = [(node, 1) for node in nodes]
+    while stack:
+        node, depth = stack.pop()
+        if depth > max_depth:
+            max_depth = depth
+        if depth > _MAX_SYMBOL_DEPTH:
+            return depth
+        for child in node.children:
+            stack.append((child, depth + 1))
+    return max_depth
 
 
-def _declaration_name(source: str, match: re.Match[str], kind: str) -> str:
-    header = source[match.start() : match.end() + 200]
-    if kind == "class":
-        found = re.search(r"\bclass\s+([A-Za-z_$][\w$]*)", header)
-    elif kind == "function":
-        found = re.search(r"\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)?", header)
-    else:
-        found = re.search(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)", header)
-    if found is None or not found.group(1):
-        return "anonymous"
-    return found.group(1)
-
-
-def _is_type_only_brace(masked: str, start: int, end: int) -> bool:
-    header = masked[start:end].rstrip()
-    if not header:
+def _is_unexported_js_expr_wrapper(
+    node: CstNode, source_bytes: bytes, spec: LanguageSpec
+) -> bool:
+    if spec.id not in {"js", "ts"} or node.parent_qualname is not None:
         return False
-    if header.endswith((":", "&", "|", "?")):
-        return True
-    match = re.search(r"([A-Za-z_$][\w$]*)$", header)
-    return bool(match and match.group(1) in {"extends", "implements"})
+    if node.kind not in {"function", "class"}:
+        return False
+    snippet = source_bytes[node.start_byte : min(node.end_byte, node.start_byte + 32)]
+    stripped = snippet.lstrip()
+    return stripped.startswith((b"const ", b"let ", b"var "))
 
 
-def _js_callable(
-    masked: str,
-    match: re.Match[str],
-    kind: str,
-    pairs: dict[int, int],
-    depths: list[int],
-    end: int | None = None,
-) -> tuple[int, int, int] | None:
-    limit = len(masked) if end is None else end
-    if "declare" in (match.group("prefix") or ""):
-        return None
-    if kind == "class":
-        index = match.end()
-        header_start = index
-    elif kind in {"function", "method"}:
-        opening_paren = _find_header_char(
-            masked, match.end(), "(", depths, limit
-        )
-        if opening_paren < 0 or opening_paren not in pairs:
-            return None
-        index = pairs[opening_paren] + 1
-        if index > limit:
-            return None
-        header_start = index
-    else:
-        return None
-
-    angle_depth = 0
-    while index < limit:
-        char = masked[index]
-        if char in "([{" and index in pairs:
-            if char == "{" and depths[index] == 0 and angle_depth == 0:
-                if not _is_type_only_brace(masked, header_start, index):
-                    closing = pairs[index]
-                    if closing >= limit:
-                        return None
-                    symbol_end = closing + 1
-                    if symbol_end < limit and masked[symbol_end] == ";":
-                        symbol_end += 1
-                    return index + 1, closing, symbol_end
-            index = pairs[index] + 1
-            continue
-        if char == "<":
-            angle_depth += 1
-        elif char == ">" and angle_depth > 0:
-            angle_depth -= 1
-        elif depths[index] == 0 and angle_depth == 0:
-            if char in ";}":
-                return None
-            if char in "\r\n\u2028\u2029":
-                next_index = index + 1
-                while next_index < limit and masked[next_index].isspace():
-                    next_index += 1
-                if next_index >= limit:
-                    return None
-                if _is_declaration_start(masked, next_index):
-                    return None
-                if kind == "method":
-                    method_match = _METHOD_RE.match(masked, next_index)
-                    if method_match and method_match.group("name") not in _NON_METHOD_WORDS:
-                        return None
-        index += 1
-    return None
-
-
-def _js_arrow(
-    masked: str,
-    match: re.Match[str],
-    pairs: dict[int, int],
-    depths: list[int],
-) -> tuple[int, int, int] | None:
-    statement_end = _outline_statement_end(
-        masked, depths, match.start(), match.end(), "variable"
-    )
-    if _has_top_level_comma_outline(masked, match.end(), statement_end, depths):
-        return None
-    assignment = _find_type_assignment_outline(
-        masked, match.end(), statement_end, depths
-    )
-    if assignment < 0:
-        return None
-    arrow = _find_arrow_outline(masked, assignment + 1, statement_end, depths)
-    if arrow < 0:
-        return None
-    body = _skip_space(masked, arrow + 2)
-    if body >= statement_end or masked[body] != "{" or body not in pairs:
-        return None
-    closing = pairs[body]
-    end = closing + 1
-    if end < len(masked) and masked[end] == ";":
-        end += 1
-    next_index = _skip_space(masked, end)
-    if next_index < statement_end and masked[next_index] == ",":
-        return None
-    return body + 1, closing, end
-
-
-def _js_symbols(text: str, relative_path: str, focus: tuple[str, ...]) -> list[Symbol]:
-    # shortcut: conservative JS/TS subset; extend the scanner for unsupported nested syntax.
-    if "\u2028" in text or "\u2029" in text:
-        raise ValueError("JavaScript line separators require full text")
-    masked = _mask_js(text)
-    pairs, depths = _delimiter_info(masked)
-
-    def scan(
-        start: int,
-        end: int,
-        parent: str,
-        ancestor_focus: bool,
-        class_scope: bool,
-        depth: int = 0,
+def _build_symbols(
+    nodes: tuple[CstNode, ...],
+    source_bytes: bytes,
+    relative_path: str,
+    focus: tuple[str, ...],
+    spec: LanguageSpec,
+    *,
+    for_summarization: bool,
+) -> list[Symbol]:
+    def convert(
+        cst_nodes: tuple[CstNode, ...], ancestor_focus: bool
     ) -> list[Symbol]:
-        # shortcut: symbol nesting beyond 100 levels falls back to full text.
-        if depth > 100:
-            raise ValueError("symbol nesting too deep")
-        if start >= end:
-            return []
-        base_depth = depths[start]
-        relative_depths = _RelativeDepths(depths, base_depth)
-        symbols: list[Symbol] = []
-        index = start
-        while index < end:
-            if relative_depths[index] != 0 or masked[index].isspace() or masked[index] in ";}":
-                index += 1
+        result: list[Symbol] = []
+        for node in cst_nodes:
+            if for_summarization and node.kind in _NON_SUMMARIZABLE_KINDS:
                 continue
-            is_export = _keyword_at(masked, index, "export")
-            if _keyword_at(masked, index, "import") and _outline_static_import(masked, index):
-                index = _outline_import_export_end(masked, relative_depths, index)
-                continue
-            if is_export:
-                next_index = _skip_space(masked, index + len("export"))
-                if next_index < len(masked) and masked[next_index] in "{*":
-                    index = _outline_import_export_end(masked, relative_depths, index)
-                    continue
-
-            if relative_depths[index] == 0 and masked[index] in "([{" and index in pairs:
-                index = min(pairs[index] + 1, end)
-                continue
-
-            match = _DECL_RE.match(masked, index)
-            method_match = None
-            method = False
-            if match is None and class_scope:
-                method_match = _METHOD_RE.match(masked, index)
-                if method_match is not None and method_match.group("name") not in _NON_METHOD_WORDS:
-                    method = True
-                    match = method_match
-            if match is None:
-                index += 1
-                continue
-
-            kind = match.group("kind") if not method else "method"
-            prefix = match.group("prefix") or ""
-            if (
-                kind in {"interface", "type"}
-                or "declare" in prefix
-                or relative_path.lower().endswith(".d.ts")
+            if for_summarization and _is_unexported_js_expr_wrapper(
+                node, source_bytes, spec
             ):
-                index = max(
-                    _outline_statement_end(
-                        masked, relative_depths, index, match.end(), kind
-                    ),
-                    index + 1,
-                )
                 continue
-            if kind in {"const", "let", "var"}:
-                try:
-                    parsed_arrow = _js_arrow(masked, match, pairs, relative_depths)
-                except (ValueError, SyntaxError, TypeError):
-                    parsed_arrow = None
-                if parsed_arrow is None:
-                    index = max(
-                        _outline_statement_end(
-                            masked, relative_depths, index, match.end(), "variable"
-                        ),
-                        index + 1,
-                    )
-                    continue
-                body_start, body_end, symbol_end = parsed_arrow
-                short_name = _declaration_name(text, match, kind)
-            else:
-                try:
-                    parsed = _js_callable(
-                        masked, match, kind, pairs, relative_depths, end
-                    )
-                except (ValueError, SyntaxError, TypeError):
-                    parsed = None
-                if parsed is None:
-                    index = max(
-                        _outline_statement_end(
-                            masked,
-                            relative_depths,
-                            index,
-                            match.end(),
-                            "function" if kind == "method" else kind,
-                        ),
-                        index + 1,
-                    )
-                    continue
-                body_start, body_end, symbol_end = parsed
-                short_name = (
-                    match.group("name")
-                    if method
-                    else _declaration_name(text, match, kind)
-                )
-            name = f"{parent}.{short_name}" if parent else short_name
-            own_focus = matches_focus(f"{relative_path} {name}", focus)
-            children = scan(
-                body_start,
-                body_end,
-                name,
-                ancestor_focus or own_focus,
-                kind == "class",
-                depth + 1,
+            if for_summarization and spec.id != "python" and not node.has_braced_body:
+                continue
+            if (
+                node.body_start_byte is None
+                or node.body_end_byte is None
+                or node.body_end_byte < node.body_start_byte
+            ):
+                continue
+            own_focus = matches_focus(f"{relative_path} {node.qualname}", focus)
+            children = convert(node.children, ancestor_focus or own_focus)
+            focused = (
+                ancestor_focus
+                or own_focus
+                or any(child.focused for child in children)
             )
-            focused = ancestor_focus or own_focus or any(child.focused for child in children)
-            symbols.append(
+            body_text = source_bytes[node.body_start_byte : node.body_end_byte].decode(
+                "utf-8", errors="replace"
+            )
+            result.append(
                 Symbol(
                     path=relative_path,
-                    name=name,
-                    kind=kind,
-                    start=index,
-                    end=symbol_end,
-                    body_start=body_start,
-                    body_end=body_end,
-                    body=text[body_start:body_end],
+                    name=node.qualname,
+                    kind=node.kind,
+                    start=node.start_byte,
+                    end=node.end_byte,
+                    body_start=node.body_start_byte,
+                    body_end=node.body_end_byte,
+                    body=body_text,
                     focused=focused,
                     children=children,
                 )
             )
-            index = max(symbol_end, index + 1)
-        return symbols
+        return result
 
-    return scan(0, len(text), "", False, False)
+    return convert(nodes, False)
+
+
+def _extract_cst_symbols(
+    path: Path,
+    text: str,
+    relative_path: str,
+    focus: tuple[str, ...],
+    *,
+    for_summarization: bool,
+    raise_on_missing: bool,
+) -> tuple[list[Symbol], bytes, LanguageSpec | None, ExtractedFile | None, object | None, str | None]:
+    tree, source_bytes, spec, hint = parse_source(path, text)
+    if spec is None:
+        return [], b"", None, None, None, None
+    if tree is None:
+        if raise_on_missing and hint:
+            raise ValueError(hint)
+        return [], b"", spec, None, None, hint
+
+    if for_summarization and spec.id in {"js", "ts"} and ("\u2028" in text or "\u2029" in text):
+        raise ValueError("JavaScript line separators require full text")
+
+    extracted = extract_cst_nodes(tree, source_bytes, spec)
+    if extracted.has_syntax_error and (spec.id == "python" or not extracted.nodes):
+        raise ValueError(f"{spec.display_name} parse failed")
+    if _max_cst_depth(extracted.nodes) > _MAX_SYMBOL_DEPTH:
+        raise ValueError("symbol nesting too deep")
+
+    symbols = _build_symbols(
+        extracted.nodes,
+        source_bytes,
+        relative_path,
+        focus,
+        spec,
+        for_summarization=for_summarization,
+    )
+    return symbols, source_bytes, spec, extracted, tree, None
+
+
+def _python_symbols(
+    text: str, relative_path: str, focus: tuple[str, ...]
+) -> list[Symbol]:
+    symbols, _, _, _, _, _ = _extract_cst_symbols(
+        Path(relative_path if relative_path.endswith(".py") else "sample.py"),
+        text,
+        relative_path,
+        focus,
+        for_summarization=True,
+        raise_on_missing=True,
+    )
+    return symbols
+
+
+def _js_symbols(
+    text: str, relative_path: str, focus: tuple[str, ...]
+) -> list[Symbol]:
+    if "\u2028" in text or "\u2029" in text:
+        raise ValueError("JavaScript line separators require full text")
+    suffix = Path(relative_path).suffix.lower()
+    target = Path(relative_path) if suffix in {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts"} else Path("sample.ts")
+    symbols, _, _, _, _, _ = _extract_cst_symbols(
+        target,
+        text,
+        relative_path,
+        focus,
+        for_summarization=True,
+        raise_on_missing=True,
+    )
+    return symbols
 
 
 def _walk_symbols(symbols: list[Symbol]):
@@ -407,26 +224,26 @@ def _walk_symbols(symbols: list[Symbol]):
 
 
 def _symbol_details(path: Path, text: str) -> list[dict[str, object]]:
-    source_text = text.removeprefix("\ufeff")
-    suffix = path.suffix.lower()
-    if suffix == ".py":
-        symbols = _python_symbols(source_text, path.as_posix(), ())
-        source: str | bytes = source_text.encode("utf-8")
-    elif suffix in JS_TS_SUFFIXES:
-        symbols = _js_symbols(source_text, path.as_posix(), ())
-        source = source_text
-    else:
+    symbols, source_bytes, spec, _, _, _ = _extract_cst_symbols(
+        path,
+        text,
+        path.as_posix(),
+        (),
+        for_summarization=False,
+        raise_on_missing=True,
+    )
+    if spec is None or not source_bytes:
         return []
 
     line_starts = [0]
-    for line in source.splitlines(keepends=True):
+    for line in source_bytes.splitlines(keepends=True):
         line_starts.append(line_starts[-1] + len(line))
 
-    details = []
+    details: list[dict[str, object]] = []
     for symbol in sorted(_walk_symbols(symbols), key=lambda item: item.start):
-        raw_source = source[symbol.start : symbol.end]
-        if isinstance(raw_source, bytes):
-            raw_source = raw_source.decode("utf-8")
+        raw_source = source_bytes[symbol.start : symbol.end].decode(
+            "utf-8", errors="replace"
+        )
         start_line = bisect_right(line_starts, symbol.start)
         end_line = bisect_right(line_starts, max(symbol.start, symbol.end - 1))
         details.append(
@@ -435,7 +252,7 @@ def _symbol_details(path: Path, text: str) -> list[dict[str, object]]:
                 "kind": symbol.kind,
                 "start_line": start_line,
                 "end_line": end_line,
-                "est_tokens": (len(raw_source) + 3) // 4,
+                "est_tokens": _tokens(len(raw_source)),
                 "source": raw_source,
             }
         )
@@ -449,6 +266,16 @@ def list_symbols(path: Path, text: str) -> list[dict[str, object]]:
     ]
 
 
+def _symbol_suffix_matches(full_name: str, query: str) -> bool:
+    if full_name == query:
+        return True
+    if full_name.endswith(f".{query}") or full_name.endswith(f"::{query}"):
+        return True
+    if full_name.startswith("impl ") and full_name.removeprefix("impl ") == query:
+        return True
+    return False
+
+
 def extract_symbol(path: Path, text: str, name: str) -> dict[str, object] | None:
     details = _symbol_details(path, text)
     matches = [detail for detail in details if detail["name"] == name]
@@ -456,7 +283,7 @@ def extract_symbol(path: Path, text: str, name: str) -> dict[str, object] | None
         matches = [
             detail
             for detail in details
-            if str(detail["name"]).endswith(f".{name}")
+            if _symbol_suffix_matches(str(detail["name"]), name)
         ]
     if not matches:
         return None
@@ -467,154 +294,139 @@ def extract_symbol(path: Path, text: str, name: str) -> dict[str, object] | None
 
 
 def _python_top_level_ballast(
-    text: str, symbols: list[Symbol], minimum_tokens: int
+    root: Node,
+    source_bytes: bytes,
+    symbols: list[Symbol],
+    minimum_tokens: int,
 ) -> list[tuple[int, int, str, str, str]]:
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", SyntaxWarning)
-            tree = ast.parse(text.removeprefix("\ufeff"))
-    except (SyntaxError, ValueError):
-        return []
-    data = text.encode("utf-8")
-    starts = [0]
-    for line in data.splitlines(keepends=True):
-        starts.append(starts[-1] + len(line))
-
-    def offset(line: int, column: int) -> int:
-        return starts[line - 1] + column
-
     symbol_spans = [(symbol.start, symbol.end) for symbol in _walk_symbols(symbols)]
-    replacements = []
-    for node in tree.body:
-        if isinstance(node, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+    replacements: list[tuple[int, int, str, str, str]] = []
+    for child in root.named_children:
+        ctype = child.type
+        if ctype in {
+            "import_statement",
+            "import_from_statement",
+            "future_import_statement",
+            "function_definition",
+            "async_function_definition",
+            "class_definition",
+            "decorated_definition",
+            "comment",
+        }:
             continue
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-            continue
-        start = offset(node.lineno, node.col_offset)
-        end = offset(node.end_lineno, node.end_col_offset)
-        if end <= start or any(start < symbol_end and end > symbol_start for symbol_start, symbol_end in symbol_spans):
-            continue
-        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
-            start = offset(node.value.lineno, node.value.col_offset)
-            end = offset(node.value.end_lineno, node.value.end_col_offset)
-            if end <= start or any(start < symbol_end and end > symbol_start for symbol_start, symbol_end in symbol_spans):
+        if ctype == "expression_statement" and len(child.named_children) == 1:
+            inner = child.named_children[0]
+            if inner.type == "string":
                 continue
+            if inner.type == "assignment":
+                rhs = inner.child_by_field_name("right")
+                if rhs is not None:
+                    start, end = rhs.start_byte, rhs.end_byte
+                else:
+                    start, end = child.start_byte, child.end_byte
+            else:
+                start, end = child.start_byte, child.end_byte
+        else:
+            start, end = child.start_byte, child.end_byte
+        if end <= start or any(
+            start < sym_end and end > sym_start for sym_start, sym_end in symbol_spans
+        ):
+            continue
         if _tokens(end - start) < minimum_tokens:
             continue
         replacements.append((start, end, "...", "outline", "symbol outline fallback"))
     return replacements
 
 
-def _js_top_level_ballast(
-    text: str, symbols: list[Symbol], minimum_tokens: int, focus: tuple[str, ...] = ()
+def _brace_top_level_ballast(
+    root: Node,
+    source_bytes: bytes,
+    extracted: ExtractedFile,
+    symbols: list[Symbol],
+    minimum_tokens: int,
 ) -> list[tuple[int, int, str, str, str]]:
-    masked = _mask_js(text)
-    _, depths = _delimiter_info(masked)
-    symbol_list = sorted(_walk_symbols(symbols), key=lambda symbol: symbol.start)
-    symbol_starts = [symbol.start for symbol in symbol_list]
-    symbols_by_start = {symbol.start: symbol for symbol in symbol_list}
-    symbols_by_body_end = {symbol.body_end: symbol for symbol in symbol_list}
-    replacements = []
-    index = 0
-    while index < len(masked):
-        if index in symbols_by_body_end:
-            index = symbols_by_body_end[index].end
+    protected_spans = [
+        (symbol.start, symbol.end) for symbol in _walk_symbols(symbols)
+    ]
+    protected_spans.extend((imp.start_byte, imp.end_byte) for imp in extracted.imports)
+    replacements: list[tuple[int, int, str, str, str]] = []
+    for child in root.named_children:
+        ctype = child.type
+        if ctype in {
+            "comment",
+            "line_comment",
+            "block_comment",
+            "hash_bang_line",
+            "import_statement",
+            "preproc_include",
+            "use_declaration",
+            "package_declaration",
+            "import_declaration",
+            "using_directive",
+        }:
             continue
-        current = symbols_by_start.get(index)
-        if current is not None:
-            own_focus = matches_focus(f"{current.path} {current.name}", focus)
-            if own_focus or (current.focused and not current.children):
-                index = current.end
-            else:
-                index = current.body_start
-            continue
-        char = masked[index]
-        if char.isspace() or char in ";}":
-            index += 1
-            continue
-        start = index
-        statement_depths = _RelativeDepths(depths, depths[start])
-        end = _outline_statement_end(masked, statement_depths, start)
-        if end <= start:
-            index += 1
-            continue
-        next_symbol = bisect_right(symbol_starts, index)
-        if next_symbol < len(symbol_starts) and symbol_starts[next_symbol] < end:
-            index = symbol_starts[next_symbol]
-            continue
-        next_index = _skip_space(masked, end)
-        chained = False
-        while next_index < len(masked) and any(
-            _keyword_at(masked, next_index, word)
-            for word in ("else", "catch", "finally", "while")
+        start, end = child.start_byte, child.end_byte
+        if end <= start or any(
+            start < span_end and end > span_start
+            for span_start, span_end in protected_spans
         ):
-            chained = True
-            chain_depths = _RelativeDepths(depths, depths[next_index])
-            next_end = _outline_statement_end(masked, chain_depths, next_index)
-            if next_end <= next_index:
-                break
-            next_index = _skip_space(masked, next_end)
-        if chained:
-            index = max(next_index, index + 1)
             continue
-        match = _DECL_RE.match(masked, start)
-        if match and match.group("kind") in {"const", "let", "var"}:
-            if _has_top_level_comma_outline(masked, match.end(), end, statement_depths):
-                index = end
+        if _tokens(end - start) < minimum_tokens:
+            continue
+        target_decl = child
+        if ctype == "export_statement":
+            decl = child.child_by_field_name("declaration")
+            val = child.child_by_field_name("value")
+            if decl is not None and decl.type in {"lexical_declaration", "variable_declaration"}:
+                target_decl = decl
+            elif val is not None and val.type not in {
+                "function",
+                "function_expression",
+                "generator_function",
+                "arrow_function",
+                "class",
+            }:
+                if _tokens(val.end_byte - val.start_byte) >= minimum_tokens:
+                    replacements.append(
+                        (
+                            val.start_byte,
+                            val.end_byte,
+                            "null",
+                            "outline",
+                            "symbol outline fallback",
+                        )
+                    )
                 continue
-            assignment = _find_type_assignment_outline(
-                masked, match.end(), end, statement_depths
-            )
-            if assignment < 0 or _find_arrow_outline(
-                masked, assignment + 1, end, statement_depths
-            ) >= 0:
-                index = end
-                continue
-            initializer_start = _skip_space(masked, assignment + 1)
-            initializer_end = end
-            while initializer_end > initializer_start and (
-                masked[initializer_end - 1].isspace() or masked[initializer_end - 1] == ";"
-            ):
-                initializer_end -= 1
-            if (
-                _tokens(initializer_end - initializer_start) >= minimum_tokens
-                and not re.search(r"\b(function|class)\b", masked[initializer_start:initializer_end])
-            ):
-                replacements.append(
-                    (initializer_start, initializer_end, "null", "outline", "symbol outline fallback")
-                )
-            index = end
-            continue
-        if _keyword_at(masked, start, "import"):
-            index = end
-            continue
-        if _keyword_at(masked, start, "export"):
-            default_index = _skip_space(masked, start + len("export"))
-            if _keyword_at(masked, default_index, "default"):
-                expression_start = _skip_space(masked, default_index + len("default"))
-                expression_end = end
-                while expression_end > expression_start and (
-                    masked[expression_end - 1].isspace() or masked[expression_end - 1] == ";"
-                ):
-                    expression_end -= 1
+        if target_decl.type in {"lexical_declaration", "variable_declaration"}:
+            declarators = [
+                c for c in target_decl.named_children if c.type == "variable_declarator"
+            ]
+            if len(declarators) == 1:
+                value = declarators[0].child_by_field_name("value")
                 if (
-                    _tokens(expression_end - expression_start) >= minimum_tokens
-                    and not re.search(r"\b(function|class)\b", masked[expression_start:expression_end])
+                    value is not None
+                    and value.type
+                    not in {
+                        "function",
+                        "function_expression",
+                        "generator_function",
+                        "arrow_function",
+                        "class",
+                    }
+                    and _tokens(value.end_byte - value.start_byte) >= minimum_tokens
                 ):
                     replacements.append(
-                        (expression_start, expression_end, "null", "outline", "symbol outline fallback")
+                        (
+                            value.start_byte,
+                            value.end_byte,
+                            "null",
+                            "outline",
+                            "symbol outline fallback",
+                        )
                     )
-            index = end
+                    continue
             continue
-        if match is not None:
-            index = end
-            continue
-        if end == len(masked) and masked[end - 1] not in "};":
-            index = end
-            continue
-        if _tokens(end - start) >= minimum_tokens:
-            replacements.append((start, end, "/* ... */", "outline", "symbol outline fallback"))
-        index = end
+        replacements.append((start, end, "/* ... */", "outline", "symbol outline fallback"))
     return replacements
 
 
@@ -627,7 +439,7 @@ def _candidates(
                 symbol.children, minimum_tokens, include_small_parents
             )
             continue
-        if _tokens(len(symbol.body)) < minimum_tokens:
+        if _tokens(len(symbol.body.encode("utf-8"))) < minimum_tokens:
             if include_small_parents or not symbol.children:
                 yield symbol
             else:
@@ -635,7 +447,7 @@ def _candidates(
                     symbol.children, minimum_tokens, include_small_parents
                 )
             continue
-        if symbol.kind != "class":
+        if symbol.kind not in _CONTAINER_KINDS or not symbol.children:
             yield symbol
             continue
         yield from _candidates(
@@ -643,11 +455,11 @@ def _candidates(
         )
 
 
-def _compact_js_header(header: str) -> str:
+def _compact_header(header: str) -> str:
     if any(marker in header for marker in ("`", "/*", "//")):
         return header
-    result = []
-    quote = None
+    result: list[str] = []
+    quote: str | None = None
     index = 0
     while index < len(header):
         char = header[index]
@@ -677,88 +489,118 @@ def _compact_js_header(header: str) -> str:
     return "".join(result)
 
 
-def _js_signature_children(symbol: Symbol, text: str) -> str:
-    separator = "" if all(
-        child.kind in {"function", "class", "method"} for child in symbol.children
-    ) else " "
-    return separator.join(_js_signature_outline(child, text) for child in symbol.children)
-
-
-def _js_signature_outline(symbol: Symbol, text: str) -> str:
-    header = _compact_js_header(text[symbol.start : symbol.body_start].rstrip())
+def _brace_header(symbol: Symbol, source_bytes: bytes) -> str:
+    raw = source_bytes[symbol.start : symbol.body_start].decode(
+        "utf-8", errors="replace"
+    )
+    header = _compact_header(raw.rstrip())
     if header.endswith("{"):
         header = header[:-1].rstrip()
+    return header
+
+
+def _brace_signature_children(symbol: Symbol, source_bytes: bytes) -> str:
+    separator = (
+        ""
+        if all(
+            child.kind in {"function", "class", "method", "constructor", "destructor", "kernel"}
+            for child in symbol.children
+        )
+        else " "
+    )
+    return separator.join(
+        _brace_signature_outline(child, source_bytes) for child in symbol.children
+    )
+
+
+def _brace_signature_outline(symbol: Symbol, source_bytes: bytes) -> str:
+    header = _brace_header(symbol, source_bytes)
     if not symbol.children:
         return header + "{}"
-    return header + "{" + _js_signature_children(symbol, text) + "}"
+    return header + "{" + _brace_signature_children(symbol, source_bytes) + "}"
 
 
-def _js_body_from_declaration(symbol: Symbol, declaration: str, text: str) -> str:
-    if declaration == text[symbol.start : symbol.end]:
-        return text[symbol.body_start : symbol.body_end]
-    header = _compact_js_header(text[symbol.start : symbol.body_start].rstrip())
-    if header.endswith("{"):
-        header = header[:-1].rstrip()
+def _brace_body_from_declaration(
+    symbol: Symbol, declaration: str, source_bytes: bytes
+) -> str:
+    full_decl = source_bytes[symbol.start : symbol.end].decode(
+        "utf-8", errors="replace"
+    )
+    if declaration == full_decl:
+        return symbol.body
+    header = _brace_header(symbol, source_bytes)
     prefix = header + "{"
     if declaration.startswith(prefix) and declaration.endswith("}"):
         return declaration[len(prefix) : -1]
     return declaration
 
 
-def _mixed_js_symbol(
+def _mixed_brace_symbol(
     symbol: Symbol,
-    text: str,
+    source_bytes: bytes,
     replacements: dict,
     focus: tuple[str, ...],
 ) -> tuple[str, set[str]]:
     if matches_focus(f"{symbol.path} {symbol.name}", focus):
-        return text[symbol.start : symbol.end], set()
-    header = _compact_js_header(text[symbol.start : symbol.body_start].rstrip())
-    if header.endswith("{"):
-        header = header[:-1].rstrip()
+        return (
+            source_bytes[symbol.start : symbol.end].decode("utf-8", errors="replace"),
+            set(),
+        )
+    header = _brace_header(symbol, source_bytes)
     if not symbol.children:
         replacement = replacements.get(symbol.key)
         if replacement is None:
             return header + "{}", set()
         body, action, _ = replacement
         return header + "{" + body + "}", {action}
-    parts = []
-    part_kinds = []
-    actions = set()
+
+    parts: list[str] = []
+    part_kinds: list[str] = []
+    actions: set[str] = set()
     for child in symbol.children:
         if matches_focus(f"{child.path} {child.name}", focus):
-            parts.append(text[child.start : child.end])
+            parts.append(
+                source_bytes[child.start : child.end].decode("utf-8", errors="replace")
+            )
             part_kinds.append(child.kind)
             continue
         replacement = replacements.get(child.key)
         if replacement is not None:
             body, action, _ = replacement
-            child_header = _compact_js_header(text[child.start : child.body_start].rstrip())
-            if child_header.endswith("{"):
-                child_header = child_header[:-1].rstrip()
+            child_header = _brace_header(child, source_bytes)
             parts.append(child_header + "{" + body + "}")
             part_kinds.append(child.kind)
             actions.add(action)
         elif child.focused:
-            mixed, child_actions = _mixed_js_symbol(child, text, replacements, focus)
+            mixed, child_actions = _mixed_brace_symbol(
+                child, source_bytes, replacements, focus
+            )
             parts.append(mixed)
             part_kinds.append(child.kind)
             actions.update(child_actions)
         else:
-            parts.append(_js_signature_outline(child, text))
+            parts.append(_brace_signature_outline(child, source_bytes))
             part_kinds.append(child.kind)
-    separator = "" if all(
-        kind in {"function", "class", "method"} for kind in part_kinds
-    ) else " "
+    separator = (
+        ""
+        if all(
+            kind in {"function", "class", "method", "constructor", "destructor", "kernel"}
+            for kind in part_kinds
+        )
+        else " "
+    )
     return header + "{" + separator.join(parts) + "}", actions
 
 
-def _apply_mixed_js_replacements(
-    symbols: list[Symbol], text: str, replacements: dict, focus: tuple[str, ...]
+def _apply_mixed_brace_replacements(
+    symbols: list[Symbol],
+    source_bytes: bytes,
+    replacements: dict,
+    focus: tuple[str, ...],
 ) -> None:
-    mixed_symbols = []
+    mixed_symbols: list[Symbol] = []
 
-    def collect(items):
+    def collect(items: list[Symbol]) -> None:
         for symbol in items:
             if matches_focus(f"{symbol.path} {symbol.name}", focus):
                 continue
@@ -770,9 +612,11 @@ def _apply_mixed_js_replacements(
     collect(symbols)
     all_symbols = {symbol.key: symbol for symbol in _walk_symbols(symbols)}
     for symbol in mixed_symbols:
-        mixed, actions = _mixed_js_symbol(symbol, text, replacements, focus)
-        body = _js_body_from_declaration(symbol, mixed, text)
-        if len(body) >= len(symbol.body):
+        mixed, actions = _mixed_brace_symbol(
+            symbol, source_bytes, replacements, focus
+        )
+        body = _brace_body_from_declaration(symbol, mixed, source_bytes)
+        if len(body.encode("utf-8")) >= len(symbol.body.encode("utf-8")):
             continue
         for key in list(replacements):
             other = all_symbols[key]
@@ -783,22 +627,26 @@ def _apply_mixed_js_replacements(
             ):
                 del replacements[key]
         action = "summarized" if "summarized" in actions else "outline"
-        reason = "symbol summary" if action == "summarized" else "symbol outline fallback"
+        reason = (
+            "symbol summary" if action == "summarized" else "symbol outline fallback"
+        )
         replacements[symbol.key] = (body, action, reason)
 
 
-def _summary_marker(symbol: Symbol, summary: dict, suffix: str) -> str:
-    compact = json.dumps(summary, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    if suffix == ".py":
+def _summary_marker(symbol: Symbol, summary: dict, lang_id: str) -> str:
+    compact = json.dumps(
+        summary, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    if lang_id == "python":
         return f'"""@boxit-summary {compact}"""'
-    # JSON's \/ escape keeps untrusted values inside the JS comment.
+    # JSON's \/ escape keeps untrusted values inside the C-style block comment.
     compact = compact.replace("/", "\\/")
     return f"/* @boxit-summary {compact} */"
 
 
-def _fallback_replacement(symbol: Symbol, suffix: str) -> str | None:
-    outline = "..." if suffix == ".py" else "/* ... */"
-    return outline if len(outline) < len(symbol.body) else None
+def _fallback_replacement(symbol: Symbol, lang_id: str) -> str | None:
+    outline = "..." if lang_id == "python" else "/* ... */"
+    return outline if len(outline.encode("utf-8")) < len(symbol.body.encode("utf-8")) else None
 
 
 def render_symbols(
@@ -810,38 +658,48 @@ def render_symbols(
     source_root: Path,
 ) -> tuple[str, str | None, str | None, list[str]]:
     suffix = path.suffix.lower()
-    if suffix not in OUTLINE_SUFFIXES:
+    if suffix not in ALL_LANGUAGE_SUFFIXES:
         return text, None, None, []
     relative_path = path.relative_to(source_root).as_posix()
     bom = "\ufeff" if text.startswith("\ufeff") else ""
-    source_text = text[1:] if bom else text
     if relative_path.lower().endswith(".d.ts"):
         return text, None, None, []
     try:
-        if suffix == ".py":
-            symbols = _python_symbols(source_text, relative_path, focus)
-        elif suffix in JS_TS_SUFFIXES:
-            symbols = _js_symbols(source_text, relative_path, focus)
-        else:
-            return text, None, None, []
+        symbols, source_bytes, spec, extracted, tree, hint = _extract_cst_symbols(
+            path,
+            text,
+            relative_path,
+            focus,
+            for_summarization=True,
+            raise_on_missing=False,
+        )
     except (SyntaxError, ValueError, UnicodeError) as exc:
-        return text, None, None, [f"symbol summarization skipped for {relative_path}: {exc}"]
+        return (
+            text,
+            None,
+            None,
+            [f"symbol summarization skipped for {relative_path}: {exc}"],
+        )
 
+    if spec is None:
+        return text, None, None, []
+    if tree is None or extracted is None:
+        return text, None, None, ([hint] if hint else [])
+
+    lang_id = spec.id
     candidates = list(
         _candidates(
             symbols,
             config.symbol_min_tokens,
-            include_small_parents=suffix != ".py",
+            include_small_parents=lang_id != "python",
         )
     )
     try:
-        if suffix == ".py":
-            extra = _python_top_level_ballast(
-                source_text, symbols, 1
-            )
+        if lang_id == "python":
+            extra = _python_top_level_ballast(tree.root_node, source_bytes, symbols, 1)
         else:
-            extra = _js_top_level_ballast(
-                source_text, symbols, 1, focus
+            extra = _brace_top_level_ballast(
+                tree.root_node, source_bytes, extracted, symbols, 1
             )
     except (SyntaxError, ValueError, TypeError):
         extra = []
@@ -851,16 +709,18 @@ def render_symbols(
     warnings: list[str] = []
     replacements: dict[tuple[str, str, int], tuple[str, str, str]] = {}
     ai_candidates = [
-        symbol for symbol in candidates if _tokens(len(symbol.body)) >= config.symbol_min_tokens
+        symbol
+        for symbol in candidates
+        if _tokens(len(symbol.body.encode("utf-8"))) >= config.symbol_min_tokens
     ]
     for symbol in candidates:
-        if _tokens(len(symbol.body)) >= config.symbol_min_tokens:
+        if _tokens(len(symbol.body.encode("utf-8"))) >= config.symbol_min_tokens:
             continue
-        if symbol.children and suffix != ".py":
-            stub = _js_signature_children(symbol, source_text)
+        if symbol.children and lang_id != "python":
+            stub = _brace_signature_children(symbol, source_bytes)
         else:
-            stub = "..." if suffix == ".py" else ""
-        if len(stub) < len(symbol.body):
+            stub = "..." if lang_id == "python" else ""
+        if len(stub.encode("utf-8")) < len(symbol.body.encode("utf-8")):
             replacements[symbol.key] = (stub, "outline", "symbol outline fallback")
 
     def summarize(symbol: Symbol) -> dict:
@@ -905,25 +765,38 @@ def render_symbols(
 
     failed = False
     successful = 0
-    with ThreadPoolExecutor(max_workers=max(1, min(config.workers, len(ai_candidates)))) as executor:
-        futures = {executor.submit(summarize, symbol): symbol for symbol in ai_candidates}
-        for future in as_completed(futures):
-            symbol = futures[future]
-            try:
-                summary = future.result()
-                marker = _summary_marker(symbol, summary, suffix)
-                if len(marker) >= len(symbol.body):
-                    raise AIError("symbol summary is not shorter")
-                replacements[symbol.key] = (marker, "summarized", "symbol summary")
-                successful += 1
-            except Exception as exc:
-                failed = True
-                warnings.append(f"symbol summary failed for {symbol.path} {symbol.name}: {exc}")
-                outline = _fallback_replacement(symbol, suffix)
-                if outline is not None:
-                    replacements[symbol.key] = (outline, "outline", "symbol outline fallback")
+    if ai_candidates:
+        with ThreadPoolExecutor(
+            max_workers=max(1, min(config.workers, len(ai_candidates)))
+        ) as executor:
+            futures = {
+                executor.submit(summarize, symbol): symbol for symbol in ai_candidates
+            }
+            for future in as_completed(futures):
+                symbol = futures[future]
+                try:
+                    summary = future.result()
+                    marker = _summary_marker(symbol, summary, lang_id)
+                    if len(marker.encode("utf-8")) >= len(symbol.body.encode("utf-8")):
+                        raise AIError("symbol summary is not shorter")
+                    replacements[symbol.key] = (marker, "summarized", "symbol summary")
+                    successful += 1
+                except Exception as exc:
+                    failed = True
+                    warnings.append(
+                        f"symbol summary failed for {symbol.path} {symbol.name}: {exc}"
+                    )
+                    outline = _fallback_replacement(symbol, lang_id)
+                    if outline is not None:
+                        replacements[symbol.key] = (
+                            outline,
+                            "outline",
+                            "symbol outline fallback",
+                        )
 
-    def apply_replacements(replacements: dict, by_key: dict, extra=()) -> tuple[str, set[str]]:
+    def apply_replacements(
+        active_replacements: dict, by_key: dict, extra_items=()
+    ) -> tuple[str, set[str]]:
         intervals = [
             (
                 by_key[key].body_start,
@@ -932,7 +805,7 @@ def render_symbols(
                 action,
                 reason,
             )
-            for key, (replacement, action, reason) in replacements.items()
+            for key, (replacement, action, reason) in active_replacements.items()
         ]
         intervals.sort(key=lambda item: item[0])
         for left, right in zip(intervals, intervals[1:]):
@@ -941,9 +814,11 @@ def render_symbols(
         accepted = []
         last_end = -1
         symbol_index = 0
-        for item in sorted(extra, key=lambda item: item[0]):
+        for item in sorted(extra_items, key=lambda entry: entry[0]):
             start, end = item[0], item[1]
-            while symbol_index < len(intervals) and intervals[symbol_index][1] <= start:
+            while (
+                symbol_index < len(intervals) and intervals[symbol_index][1] <= start
+            ):
                 symbol_index += 1
             if symbol_index < len(intervals) and end > intervals[symbol_index][0]:
                 continue
@@ -953,36 +828,32 @@ def render_symbols(
             last_end = end
         intervals.extend(accepted)
         intervals.sort(key=lambda item: item[0], reverse=True)
-        if suffix == ".py":
-            rendered = source_text.encode("utf-8")
-            for start, end, replacement, _, _ in intervals:
-                rendered = rendered[:start] + replacement.encode("utf-8") + rendered[end:]
-            rendered_text = rendered.decode("utf-8")
-        else:
-            rendered_text = source_text
-            for start, end, replacement, _, _ in intervals:
-                rendered_text = rendered_text[:start] + replacement + rendered_text[end:]
-        return rendered_text, {item[3] for item in intervals}
+        rendered = source_bytes
+        for start, end, replacement, _, _ in intervals:
+            rendered = rendered[:start] + replacement.encode("utf-8") + rendered[end:]
+        return rendered.decode("utf-8", errors="replace"), {
+            item[3] for item in intervals
+        }
 
-    if suffix != ".py":
-        _apply_mixed_js_replacements(symbols, source_text, replacements, focus)
+    if lang_id != "python":
+        _apply_mixed_brace_replacements(symbols, source_bytes, replacements, focus)
         by_key = {symbol.key: symbol for symbol in _walk_symbols(symbols)}
     else:
         by_key = {symbol.key: symbol for symbol in candidates}
-    rendered_text, actions = apply_replacements(replacements, by_key, extra)
-    if failed and successful == 0:
-        def walk(items):
-            for symbol in items:
-                yield symbol
-                yield from walk(symbol.children)
 
-        all_symbols = list(walk(symbols))
+    rendered_text, actions = apply_replacements(replacements, by_key, extra)
+    source_text = source_bytes.decode("utf-8", errors="replace")
+    if failed and successful == 0:
+        all_symbols = list(_walk_symbols(symbols))
         has_focused = any(symbol.focused for symbol in all_symbols)
         large_parent = any(
-            symbol.children and _tokens(len(symbol.body)) >= config.symbol_min_tokens
+            symbol.children
+            and _tokens(len(symbol.body.encode("utf-8"))) >= config.symbol_min_tokens
             for symbol in all_symbols
         )
-        if not has_focused and (large_parent or len(rendered_text) * 2 > len(source_text)):
+        if not has_focused and (
+            large_parent or len(rendered_text) * 2 > len(source_text)
+        ):
             try:
                 outline = outline_content(path, source_text)
             except (SyntaxError, ValueError, TypeError):
@@ -992,16 +863,27 @@ def render_symbols(
                 and outline[0] == "outline"
                 and len(outline[1]) < len(rendered_text)
             ):
-                return bom + outline[1], "outline", "symbol outline fallback", sorted(warnings)
+                return (
+                    bom + outline[1],
+                    "outline",
+                    "symbol outline fallback",
+                    sorted(warnings),
+                )
             root_replacements = {}
             for symbol in symbols:
-                stub = _fallback_replacement(symbol, suffix)
+                stub = _fallback_replacement(symbol, lang_id)
                 if stub is not None:
-                    root_replacements[symbol.key] = (stub, "outline", "symbol outline fallback")
+                    root_replacements[symbol.key] = (
+                        stub,
+                        "outline",
+                        "symbol outline fallback",
+                    )
             if root_replacements:
                 replacements = root_replacements
                 by_key = {symbol.key: symbol for symbol in symbols}
-                rendered_text, actions = apply_replacements(replacements, by_key, extra)
+                rendered_text, actions = apply_replacements(
+                    replacements, by_key, extra
+                )
 
     warnings.sort()
     if not actions:

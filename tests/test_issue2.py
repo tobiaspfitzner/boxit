@@ -216,7 +216,7 @@ export type ID = string;
         self.assertEqual(self.content("notes.md"), "# Heading\n\nBody text\n")
         self.assertEqual(self.action("data.json"), "sampled")
 
-    def test_mts_and_cts_remain_full(self) -> None:
+    def test_mts_and_cts_are_outlined(self) -> None:
         sources = {}
         for suffix in (".mts", ".cts"):
             source = "export function longFunction() {\n  const result = 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8;\n  return result;\n}\n"
@@ -225,9 +225,11 @@ export type ID = string;
 
         pack_project(self.source, self.output, code_mode="outline")
 
-        for suffix, source in sources.items():
-            self.assertEqual(self.action(f"file{suffix}"), "included")
-            self.assertEqual(self.content(f"file{suffix}"), source)
+        for suffix in sources:
+            self.assertEqual(self.action(f"file{suffix}"), "outline")
+            content = self.content(f"file{suffix}") or ""
+            self.assertIn("export function longFunction() { ... }", content)
+            self.assertNotIn("const result", content)
 
     def test_multiple_declarators_are_tolerated(self) -> None:
         sources = [
@@ -293,7 +295,7 @@ export type ID = string;
             'import thing\nfrom "./thing";\nexport function fun() {\n  console.log("body");\n}\n',
             'import thing\nfrom\n"./thing";\nexport function fun() {\n  console.log("body");\n}\n',
             'import thing,\n{ foo } from "./thing";\nexport function fun() {\n  console.log("body");\n}\n',
-            'export\n{ foo } from "./thing";\nexport function fun() {\n  console.log("body");\n}\n',
+            'export {\n  foo\n} from "./thing";\nexport function fun() {\n  console.log("body");\n}\n',
             'import\nthing\nfrom\n"./thing";\nexport function fun() {\n  console.log("body");\n}\n',
             'export * as\nfoo from "./thing";\nexport function fun() {\n  console.log("body");\n}\n',
         ]

@@ -84,12 +84,12 @@ class V07CliQueryTests(unittest.TestCase):
         self.assertIn(fragment, stderr)
         self.assertNotIn("Traceback", stderr)
 
-    def test_version_is_v07_for_every_command(self) -> None:
+    def test_version_is_v08_for_every_command(self) -> None:
         for argv in (["--version"], ["compact", "--version"], ["calc", "--version"], ["read", "--version"]):
             with self.subTest(argv=argv):
                 result, stdout, stderr = self.run_cli(argv)
                 self.assertEqual(result, 0)
-                self.assertEqual(stdout.strip(), "boxit 0.7.0")
+                self.assertTrue(stdout.strip().startswith("boxit 0.8.0 (languages: "))
                 self.assertEqual(stderr, "")
 
     def test_compact_no_arguments_uses_current_folder(self) -> None:

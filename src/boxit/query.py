@@ -6,6 +6,7 @@ import time
 from pathlib import Path, PureWindowsPath
 
 from .config import PackConfig, load_config
+from .languages import ALL_LANGUAGE_SUFFIXES
 from .outline import OUTLINE_SUFFIXES
 from .packager import (
     _absolute_root,
@@ -35,7 +36,7 @@ _ROUTINE_MESSAGES = (
     "skipped previous boxit bundle",
 )
 _IMPORTANT_WARNING = re.compile(
-    r"secret|error|invalid json|budget|symlink|\bai\b|failed", re.IGNORECASE
+    r"secret|error|invalid json|budget|symlink|\bai\b|failed|\bhint:", re.IGNORECASE
 )
 
 
@@ -43,8 +44,14 @@ def split_routine_warnings(warnings: list[str]) -> tuple[list[str], list[str]]:
     """Return ``(important_warnings, routine_skips)`` without hiding real errors."""
     important: list[str] = []
     routine: list[str] = []
+    seen_hints: set[str] = set()
     for warning in warnings:
-        if _is_routine_warning(warning):
+        if warning.startswith("hint:"):
+            if warning in seen_hints:
+                continue
+            seen_hints.add(warning)
+            important.append(warning)
+        elif _is_routine_warning(warning):
             routine.append(warning)
         else:
             important.append(warning)
@@ -54,7 +61,7 @@ def split_routine_warnings(warnings: list[str]) -> tuple[list[str], list[str]]:
 def _is_routine_warning(warning: str) -> bool:
     # A path containing one of these words is kept important as well; failing
     # closed is safer than suppressing a warning because of its filename.
-    if _IMPORTANT_WARNING.search(warning):
+    if warning.startswith("hint:") or _IMPORTANT_WARNING.search(warning):
         return False
     for message in _ROUTINE_MESSAGES:
         suffix = f": {message}"
@@ -410,7 +417,7 @@ def calc_project(
 
 def _auto_mode(path: Path) -> str:
     suffix = path.suffix.lower()
-    if suffix in OUTLINE_SUFFIXES:
+    if suffix in ALL_LANGUAGE_SUFFIXES:
         return "outline"
     if suffix in _DATA_SUFFIXES:
         return "schema+sample"
@@ -540,9 +547,16 @@ def read_project_file(
         return result
 
     content = processed.content
+    effective_mode = selected_mode
+    if (
+        processed.action == "included"
+        and processed.reason is not None
+        and processed.reason.startswith("hint:")
+    ):
+        effective_mode = "full"
     result = {
         "path": relative,
-        "mode": "metadata" if processed.action == "metadata" else selected_mode,
+        "mode": "metadata" if processed.action == "metadata" else effective_mode,
         "content": content,
         "est_tokens": estimate_tokens(content),
     }

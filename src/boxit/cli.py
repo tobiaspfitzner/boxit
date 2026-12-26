@@ -10,6 +10,7 @@ from . import __version__
 from .budget import parse_budget, parse_focus
 from .clipboard import copy_to_clipboard
 from .config import load_config
+from .languages import installed_languages
 from .packager import DATA_MODES, PackStats, _absolute_root, pack_project
 from .query import calc_project, read_project_file, split_routine_warnings
 
@@ -186,6 +187,11 @@ def _build_read_parser() -> argparse.ArgumentParser:
     )
     _add_version(parser)
     return parser
+
+
+def _format_version() -> str:
+    languages = ", ".join(installed_languages()) or "none"
+    return f"boxit {__version__} (languages: {languages})"
 
 
 def _print_token_summary(stats: PackStats, report: bool) -> None:
@@ -427,7 +433,7 @@ def _print_symbols(symbols: list[dict]) -> None:
 
 def _run_read(args: argparse.Namespace) -> int:
     if args.version:
-        print(f"boxit {__version__}")
+        print(_format_version())
         return 0
     if args.path is None:
         _build_read_parser().error("the following arguments are required: path")
@@ -479,13 +485,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if command == "compact":
         args = _build_compact_parser().parse_args(arguments[1:])
         if args.version:
-            print(f"boxit {__version__}")
+            print(_format_version())
             return 0
         return _run_compact(args)
     if command == "calc":
         args = _build_calc_parser().parse_args(arguments[1:])
         if args.version:
-            print(f"boxit {__version__}")
+            print(_format_version())
             return 0
         return _run_calc(args)
     if command == "read":
@@ -495,7 +501,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     args = _build_parser().parse_args(arguments)
     if args.version:
-        print(f"boxit {__version__}")
+        print(_format_version())
         return 0
     return _run_pack(
         args.dir,

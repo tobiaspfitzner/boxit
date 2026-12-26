@@ -47,7 +47,7 @@ class CliTests(unittest.TestCase):
     def test_version_flag(self) -> None:
         result, stdout, stderr = self.run_cli(["--version"])
         self.assertEqual(result, 0)
-        self.assertEqual(stdout.strip(), "boxit 0.7.0")
+        self.assertTrue(stdout.strip().startswith("boxit 0.8.0 (languages: "))
         self.assertEqual(stderr, "")
 
     def test_no_arguments_uses_current_folder_and_config(self) -> None:

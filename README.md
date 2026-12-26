@@ -10,43 +10,71 @@ Local Python CLI that packs a project folder with code, data, notebooks, PDFs, a
 - PDF and DOCX text extraction
 - Smart excludes for secrets, lockfiles, minified/vendor files, source maps, and build/cache folders, plus project-local `.gitignore`
 - Optional top-five token report and large-bundle context-window warnings
-- Deterministic Python and JS/TS code outlines with `boxit compact`
+- Deterministic code outlines across 9 languages (Python, JavaScript, TypeScript, C, C++, CUDA, Rust, Java, C#) via a unified offline `tree-sitter` engine (`boxit compact`)
 - Deterministic token budgets and case-insensitive focus priorities
-- Optional local AI triage, overflow summaries, and symbol-level hybrid compression with SHA-256 caching
+- Optional local AI triage, overflow summaries, and symbol-level hybrid compression across all 9 languages with SHA-256 caching
 - Deterministic local processing by default; AI features only with explicit opt-in
+
+## Supported Languages
+
+`boxit` uses official, 100% offline `tree-sitter` grammar packages on PyPI—no runtime downloads, no network access:
+
+| Language | Extra | File extensions |
+|---|---|---|
+| Python | `python` | `.py` |
+| JavaScript | `js` | `.js`, `.mjs`, `.cjs`, `.jsx` |
+| TypeScript | `ts` | `.ts`, `.tsx`, `.mts`, `.cts` |
+| C | `c` | `.c`, `.h` |
+| C++ | `cpp` | `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh` |
+| CUDA | `cuda` | `.cu`, `.cuh` |
+| Rust | `rust` | `.rs` |
+| Java | `java` | `.java` |
+| C# | `csharp` | `.cs` |
+
+If a grammar package for a language is not installed, `boxit` never crashes: it deterministically falls back to full text for that file and prints a single install hint per missing language.
 
 ## Installation
 
-### From GitHub — no clone needed
+### Recommended (all 9 languages + `--exact` token counting)
 
 ```bash
-uv tool install git+https://github.com/tobiaspfitzner/boxit
+uv tool install '.[all]'
 ```
 
-### From a local checkout
+Or directly from GitHub:
 
 ```bash
+uv tool install 'boxit[all] @ git+https://github.com/tobiaspfitzner/boxit'
+```
+
+### Modular installation (pick only what you need)
+
+Install only the language grammars you use, all 9 grammars without `tiktoken` (`langs`), or core-only:
+
+```bash
+uv tool install '.[cpp,cuda,rust]'
+uv tool install '.[python,ts]'
+uv tool install '.[langs]'
 uv tool install .
 ```
 
-For exact token counting, install the optional `tiktoken` extra from a local checkout:
+Optional extras:
 
-```bash
-uv tool install '.[exact]'
-```
-
-`tiktoken` is optional and is only needed for `boxit calc --exact`.
+- `python`, `js`, `ts`, `c`, `cpp`, `cuda`, `rust`, `java`, `csharp` — individual language grammars
+- `langs` — all 9 language grammars
+- `exact` — `tiktoken` for `boxit calc --exact`
+- `all` — `langs` + `exact`
 
 For an update:
 
 ```bash
-uv tool install --reinstall .
+uv tool install --reinstall '.[all]'
 ```
 
 For local development without a global install:
 
 ```bash
-uv sync
+uv sync --extra all
 uv run boxit
 ```
 
@@ -65,7 +93,7 @@ Use `-o/--output` to choose another file. `-c/--copy` copies the generated bundl
 boxit [dir] -o <target.txt> -c -v
 ```
 
-`boxit --version` prints the installed version. `--report` shows the five files with the highest estimated token counts; large bundles also trigger automatic reports and context-window warnings.
+`boxit --version` prints the installed version and active tree-sitter languages (for example `boxit 0.8.0 (languages: c, cpp, csharp, cuda, java, js, python, rust, ts)`). `--report` shows the five files with the highest estimated token counts; large bundles also trigger automatic reports and context-window warnings.
 
 ### Compact exports
 
@@ -100,7 +128,7 @@ Use `--root <dir>` when the project root is not the current folder.
 
 In the CLI, AI runs only when `boxit compact --ai` is explicitly used. The strategy is selected by `[ai] strategy` in `.boxit/config.toml`:
 
-- `symbol` (default): compact large Python and JS/TS symbol bodies.
+- `symbol` (default): compact large symbol bodies across all supported languages.
 - `triage`: choose `full`, `outline`, `summary`, or `metadata` for each manifest path.
 - `summary`: summarize files whose original token estimate exceeds `summarize_over_tokens`.
 
@@ -110,7 +138,7 @@ For example:
 boxit compact 120k -f export,chart --ai
 ```
 
-For `symbol`, imports, exports, small symbols, and focused symbols retain their original code. Large symbol bodies are replaced by compact JSON markers containing `role`, `calls`, and `risks`; failed or invalid responses use deterministic outline stubs, with a compact file-outline fallback for total AI failure when focus allows it. Symbol summaries use the same opt-in AI endpoint and cache as the other AI features. The symbol scanner is conservative and falls back to full text beyond 100 nested JS/TS symbols.
+For `symbol`, imports, exports, small symbols, and focused symbols retain their original code. Large symbol bodies are replaced by compact JSON markers containing `role`, `calls`, and `risks`; failed or invalid responses use deterministic outline stubs, with a compact file-outline fallback for total AI failure when focus allows it. Symbol summaries use the same opt-in AI endpoint and cache as the other AI features. The symbol scanner is conservative and falls back to full text beyond 100 nested symbols.
 
 The `triage` strategy requires a focus and/or a compact budget; without them it is skipped with a warning. Configuration lives in `[ai]`:
 

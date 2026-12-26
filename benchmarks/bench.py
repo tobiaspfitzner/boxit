@@ -30,10 +30,9 @@ if str(SRC_ROOT) not in sys.path:
 from boxit.ai import DEFAULT_ENDPOINT, DEFAULT_TIMEOUT  # noqa: E402
 from boxit.budget import parse_budget, parse_focus  # noqa: E402
 from boxit.config import PackConfig, load_config  # noqa: E402
-from boxit.outline import JS_TS_SUFFIXES, OUTLINE_SUFFIXES  # noqa: E402
+from boxit.languages import ALL_LANGUAGE_SUFFIXES  # noqa: E402
 from boxit.packager import PackStats, pack_project  # noqa: E402
-from boxit.symbols import _js_symbols  # noqa: E402
-from boxit.js_lexer import mask_js  # noqa: E402
+from boxit.symbols import list_symbols  # noqa: E402
 
 DEFAULT_MODES = ("full", "outline")
 FIXED_MODES = {"full", "outline", "focus-outline", "symbol-summarize"}
@@ -45,7 +44,7 @@ ACTION_NAMES = (
     "metadata",
     "skipped",
 )
-CODE_SUFFIXES = OUTLINE_SUFFIXES | {".mts", ".cts"}
+CODE_SUFFIXES = ALL_LANGUAGE_SUFFIXES
 JS_DECL = (
     r"(?:function\s*\*?\s*|class\s+|const\s+|let\s+|var\s+|"
     r"interface\s+|type\s+|enum\s+|namespace\s+)"
@@ -244,22 +243,15 @@ def _python_names(text: str) -> set[str]:
 def _js_names(text: str, path: Path) -> set[str]:
     names: set[str] = set()
     try:
-        pending = list(_js_symbols(text, path.name, ()))
-        while pending:
-            symbol = pending.pop()
-            names.add(symbol.name)
-            names.add(symbol.name.rsplit(".", 1)[-1])
-            pending.extend(symbol.children)
+        for sym in list_symbols(path, text):
+            full = str(sym["name"])
+            names.add(full)
+            names.add(full.rsplit(".", 1)[-1].rsplit("::", 1)[-1])
     except (ValueError, SyntaxError, RecursionError, KeyError, IndexError):
-        # shortcut: unsupported JS/TS uses the deterministic regex fallback.
         pass
-    try:
-        masked = mask_js(text)
-    except (ValueError, SyntaxError, RecursionError):
-        masked = text
-    names.update(EXPORT_RE.findall(masked))
-    names.update(DECL_RE.findall(masked))
-    for group in EXPORT_LIST_RE.findall(masked):
+    names.update(EXPORT_RE.findall(text))
+    names.update(DECL_RE.findall(text))
+    for group in EXPORT_LIST_RE.findall(text):
         for item in group.split(","):
             match = EXPORT_NAME_RE.match(item)
             if match:
@@ -281,7 +273,7 @@ def _symbol_names(files_root: ET.Element | None) -> set[str]:
         suffix = path.suffix.lower()
         if suffix == ".py":
             names.update(_python_names(text))
-        elif suffix in JS_TS_SUFFIXES:
+        elif suffix in ALL_LANGUAGE_SUFFIXES:
             names.update(_js_names(text, path))
     return names
 

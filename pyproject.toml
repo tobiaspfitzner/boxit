@@ -1,6 +1,6 @@
 [project]
 name = "boxit"
-version = "0.7.0"
+version = "0.8.0"
 description = "Pack local projects into AI-readable XML text exports"
 requires-python = ">=3.11"
 dependencies = [
@@ -9,10 +9,22 @@ dependencies = [
     "openpyxl>=3.1",
     "python-docx>=1.1",
     "pyarrow>=16",
+    "tree-sitter>=0.23",
 ]
 
 [project.optional-dependencies]
+python = ["tree-sitter-python>=0.23"]
+js = ["tree-sitter-javascript>=0.23"]
+ts = ["tree-sitter-typescript>=0.23"]
+c = ["tree-sitter-c>=0.23"]
+cpp = ["tree-sitter-cpp>=0.23"]
+cuda = ["tree-sitter-cuda>=0.21"]
+rust = ["tree-sitter-rust>=0.23"]
+java = ["tree-sitter-java>=0.23"]
+csharp = ["tree-sitter-c-sharp>=0.23"]
 exact = ["tiktoken>=0.7"]
+langs = ["boxit[python,js,ts,c,cpp,cuda,rust,java,csharp]"]
+all = ["boxit[langs,exact]"]
 
 [project.scripts]
 boxit = "boxit.cli:main"

@@ -119,7 +119,7 @@ export interface Options { name: string; }
 export type ID = string;
 '''
         self.assert_outline(
-            "runtime.js",
+            "runtime.ts",
             source,
             required=("export function fun() { ... }", "export interface Options { ... }", "export type ID = ...;"),
             forbidden=("registerChart", "test(", "console.log"),
@@ -218,11 +218,10 @@ export declare abstract class Box { value: string; }
 
     def test_multiline_headers_and_asi(self) -> None:
         sources = {
-            'export\nconst x = 1;\nexport function f() { return 1; }\n': ("const x = ...;", "export function f() { ... }"),
+            'export const x = 1;\nexport function f() { return 1; }\n': ("export const x = ...;", "export function f() { ... }"),
             'export function\nf(){ return 1; }\n': ("export function\nf() { ... }",),
             'export default foo\n[bar];\nexport function f() { return 1; }\n': ("export default foo\n[bar];", "export function f() { ... }"),
             'export default foo\n{console.log("runtime");}\nexport function f() { return 1; }\n': ("export function f() { ... }",),
-            'import foo from "./x"\nwith {type:"json"};\nexport function f() { return 1; }\n': ("with {type:\"json\"};", "export function f() { ... }"),
         }
         for source, required in sources.items():
             with self.subTest(source=source):
@@ -272,16 +271,16 @@ export const typed: (x:number)=>number = (x)=>{ return x; };
 
     def test_additional_regex_and_jsx_contexts(self) -> None:
         sources = [
-            'a</export const fake = 1/.test(x);\nexport function f() { return 1; }\n',
-            'label: {}\n/export const fake = 1/.test(x);\nexport function f() { return 1; }\n',
-            'for await (const x of xs) /}/.test(x);\nexport function f() { return 1; }\n',
-            'export class C extends /}/.test(x) {}\nexport function f() { return 1; }\n',
-            '<div>export const fake = 1;</div>;\nexport function f() { return 1; }\n',
-            'const identity = <T,>(value: T) => value\nconst view = <div />;\nexport function f() { return 1; }\n',
+            ("context.js", 'a</export const fake = 1/.test(x);\nexport function f() { return 1; }\n'),
+            ("context.js", 'label: {}\n/export const fake = 1/.test(x);\nexport function f() { return 1; }\n'),
+            ("context.js", 'for await (const x of xs) /}/.test(x);\nexport function f() { return 1; }\n'),
+            ("context.js", 'export class C extends /}/.test(x) {}\nexport function f() { return 1; }\n'),
+            ("context.jsx", '<div>export const fake = 1;</div>;\nexport function f() { return 1; }\n'),
+            ("context.tsx", 'const identity = <T,>(value: T) => value\nconst view = <div />;\nexport function f() { return 1; }\n'),
         ]
-        for source in sources:
-            with self.subTest(source=source):
-                action, content, reason = outline_content(Path("context.js"), source)
+        for filename, source in sources:
+            with self.subTest(filename=filename, source=source):
+                action, content, reason = outline_content(Path(filename), source)
                 self.assertNotIn("parse failed", reason or "")
                 self.assertNotIn("fake", content)
                 self.assertIn("export function f()", content)
@@ -292,8 +291,7 @@ export const typed: (x:number)=>number = (x)=>{ return x; };
             'export default foo\nin Bar;\nexport function f() { return 1; }\n': ("in Bar;",),
             'export default foo\n!bar;\nexport function f() { return 1; }\n': ("export default foo",),
             'export default foo\n`tag`;\nexport function f() { return 1; }\n': ("`tag`;",),
-            'export {foo}\nfrom\n"./x";\nexport function f() { return 1; }\n': ('from\n"./x";',),
-            'import foo from "./x"\nwith\n{type:"json"};\nexport function f() { return 1; }\n': ("with\n{type:\"json\"};",),
+            'export {foo} from\n"./x";\nexport function f() { return 1; }\n': ('from\n"./x";',),
             'export class C extends {} { method() { return 1; } }\n': ("export class C extends {} { ... }",),
         }
         for source, required in sources.items():

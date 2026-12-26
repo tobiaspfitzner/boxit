@@ -84,22 +84,29 @@ _SECRET_SUFFIXES = {".key", ".p12", ".pem", ".pfx"}
 _TEXT_SUFFIXES = {
     ".bash",
     ".c",
+    ".cc",
+    ".cjs",
     ".cpp",
     ".cs",
     ".css",
+    ".cts",
+    ".cu",
+    ".cuh",
+    ".cxx",
     ".dockerfile",
     ".go",
     ".h",
+    ".hh",
     ".hpp",
     ".java",
+    ".jl",
     ".js",
     ".jsx",
-    ".cjs",
-    ".mjs",
-    ".jl",
     ".kt",
     ".lua",
     ".md",
+    ".mjs",
+    ".mts",
     ".php",
     ".py",
     ".r",
@@ -348,6 +355,12 @@ def pack_project(
     return warnings
 
 
+def _append_hint_warning(warnings: list[str], reason: str | None) -> None:
+    """Append a missing-grammar hint to *warnings* at most once per run."""
+    if reason is not None and reason.startswith("hint: ") and reason not in warnings:
+        warnings.append(reason)
+
+
 def _apply_budget(
     results: list[FileResult],
     warnings: list[str],
@@ -374,6 +387,7 @@ def _apply_budget(
         if outline is None:
             return False
         action, content, reason = outline
+        _append_hint_warning(warnings, reason)
         if action != "outline" or len(content) >= len(result.content):
             return False
         result.content = content
@@ -536,9 +550,15 @@ def _apply_symbol_summaries(
         rendered, action, reason, symbol_warnings = render_symbols(
             path, text, config, focus, cache_dir, source_path
         )
-        warnings.extend(symbol_warnings)
+        for warning in symbol_warnings:
+            if warning.startswith("hint: "):
+                _append_hint_warning(warnings, warning)
+            else:
+                warnings.append(warning)
         if not focus and action == "outline" and len(rendered) * 2 > len(text):
             fallback = outline_content(path, text)
+            if fallback is not None:
+                _append_hint_warning(warnings, fallback[2])
             if (
                 fallback is not None
                 and fallback[0] == "outline"
@@ -1002,6 +1022,7 @@ def _process_file(
                 outline = outline_content(path, content)
                 if outline is not None:
                     action, content, reason = outline
+                    _append_hint_warning(warnings, reason)
                 else:
                     action, reason = "included", None
             else:
